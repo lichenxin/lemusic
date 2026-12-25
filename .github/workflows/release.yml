@@ -65,10 +65,22 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Build macOS universal app and dmg
+      - name: Build macOS universal app
         run: |
-          wails3 task darwin:package:universal
-          wails3 task darwin:create:dmg
+          set -o pipefail
+          if ! wails3 task darwin:package:universal 2>&1 | tee macos-build.log; then
+            echo "::error::macOS universal build failed: $(tail -n 25 macos-build.log | tr '\n' ' ')"
+            exit 1
+          fi
+      - name: Create DMG
+        run: |
+          set -o pipefail
+          if ! wails3 task darwin:create:dmg 2>&1 | tee macos-dmg.log; then
+            echo "::warning::wails3 dmg failed, falling back to hdiutil: $(tail -n 15 macos-dmg.log | tr '\n' ' ')"
+            rm -rf dmg-stage && mkdir dmg-stage
+            cp -R bin/LeMusic.app dmg-stage/
+            hdiutil create -volname "LeMusic" -srcfolder dmg-stage -ov -format UDZO bin/LeMusic.dmg
+          fi
       - name: Prepare artifacts
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -122,6 +134,7 @@ jobs:
           wails3 task linux:create:appimage ARCH=amd64
           wails3 task linux:create:deb ARCH=amd64
           wails3 task linux:create:rpm ARCH=amd64
+          ls -lh bin
       - name: Prepare artifacts
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -129,9 +142,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           ls -lh bin
-          appimage=$(ls bin/*.AppImage bin/*.appimage 2>/dev/null | head -n 1)
-          deb=$(ls bin/*.deb 2>/dev/null | head -n 1)
-          rpm=$(ls bin/*.rpm 2>/dev/null | head -n 1)
+          appimage=$(find bin -maxdepth 1 -type f -iname '*.appimage' -print -quit)
+          deb=$(find bin -maxdepth 1 -type f -iname '*.deb' -print -quit)
+          rpm=$(find bin -maxdepth 1 -type f -iname '*.rpm' -print -quit)
           [ -n "$appimage" ] || { echo "AppImage not found" >&2; exit 1; }
           [ -n "$deb" ] || { echo "deb not found" >&2; exit 1; }
           [ -n "$rpm" ] || { echo "rpm not found" >&2; exit 1; }
