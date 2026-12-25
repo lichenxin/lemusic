@@ -39,6 +39,13 @@ wails3 task darwin:create:dmg
 
 产物在 `bin/`：`bin/LeMusic.app`（universal）与 `bin/LeMusic.dmg`（ad-hoc 签名）。
 
+> **首次打开说明**：GitHub Release 下载的 macOS 包为 ad-hoc 签名、未做 Apple Developer ID 公证，首次打开可能被 Gatekeeper 拦截（提示“无法验证开发者”或“已损坏”）。请将 `乐音乐.app` 拖入“应用程序”后，在终端执行：
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/乐音乐.app"
+> open "/Applications/乐音乐.app"
+> ```
+> 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+
 ### Linux（Ubuntu 24.04 / Debian 13，amd64）
 
 安装系统依赖：
@@ -78,7 +85,7 @@ wails3 task windows:package ARCH=amd64
 
 ### GitHub Actions 自动发布
 
-推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS / Ubuntu / Windows 原生 runner 上构建三端产物并自动创建 GitHub Release（也支持 `workflow_dispatch` 手动触发）。
+推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS / Ubuntu / Windows 原生 runner 上构建三端产物并自动创建 GitHub Release（也支持 `workflow_dispatch` 手动触发）。Release 下载文件名为 `乐音乐-<版本>-...`，macOS 包内应用为 `乐音乐.app`；本地 `wails3 task` 构建产物仍使用 `bin/LeMusic*` 命名。
 
 ## 测试
 
