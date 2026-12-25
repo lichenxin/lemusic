@@ -290,11 +290,12 @@ jobs:
           EOF
           sed "s/__TAG__/${TAG}/g" release-notes.tpl > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
-              [ -n "$name" ] && gh release delete-asset "$TAG" "$name" --yes
-            done
-            gh release edit "$TAG" --title "乐音乐 ${TAG}" --notes-file release-notes.md
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --title "乐音乐 ${TAG}" --notes-file release-notes.md --verify-tag
+            if ! gh release delete "$TAG" --yes; then
+              echo "::error::failed to delete existing release ${TAG}"
+              exit 1
+            fi
+          fi
+          if ! gh release create "$TAG" dist/* --title "乐音乐 ${TAG}" --notes-file release-notes.md --verify-tag; then
+            echo "::error::failed to create release ${TAG}"
+            exit 1
           fi
