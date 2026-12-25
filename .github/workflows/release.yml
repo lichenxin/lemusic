@@ -83,7 +83,7 @@ jobs:
           ditto bin/LeMusic.app "$APP"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
-          cat > "dist/首次打开说明.txt" <<'NOTES'
+          cat > "dist/macos-first-open.txt" <<'NOTES'
           乐音乐 macOS 首次打开说明
 
           当前 macOS 包为 ad-hoc 签名，未做 Apple Developer ID 公证。
@@ -95,13 +95,13 @@ jobs:
 
           也可以在“系统设置 → 隐私与安全性”中找到被拦截提示并点击“仍要打开”。
           NOTES
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/乐音乐-${TAG}-macos-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/macos-universal.zip"
           mkdir dmg-stage
           ditto "$APP" "dmg-stage/乐音乐.app"
-          cp "dist/首次打开说明.txt" "dmg-stage/首次打开说明.txt"
+          cp "dist/macos-first-open.txt" "dmg-stage/首次打开说明.txt"
           ln -s /Applications dmg-stage/Applications
-          rm -f "dist/乐音乐-${TAG}-macos-universal.dmg"
-          hdiutil create -volname "乐音乐 ${TAG}" -srcfolder dmg-stage -ov -format UDZO "dist/乐音乐-${TAG}-macos-universal.dmg"
+          rm -f "dist/macos-universal.dmg"
+          hdiutil create -volname "乐音乐 ${TAG}" -srcfolder dmg-stage -ov -format UDZO "dist/macos-universal.dmg"
           rm -rf dmg-stage
           ls -lh dist
       - uses: actions/upload-artifact@v4
@@ -161,9 +161,9 @@ jobs:
           [ -n "$appimage" ] || { echo "AppImage not found" >&2; exit 1; }
           [ -n "$deb" ] || { echo "deb not found" >&2; exit 1; }
           [ -n "$rpm" ] || { echo "rpm not found" >&2; exit 1; }
-          cp "$appimage" "dist/乐音乐-${TAG}-linux-amd64.AppImage"
-          cp "$deb" "dist/乐音乐-${TAG}-linux-amd64.deb"
-          cp "$rpm" "dist/乐音乐-${TAG}-linux-amd64.rpm"
+          cp "$appimage" "dist/linux-amd64.AppImage"
+          cp "$deb" "dist/linux-amd64.deb"
+          cp "$rpm" "dist/linux-amd64.rpm"
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -214,8 +214,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $portable = "dist\乐音乐-" + $env:TAG + "-windows-amd64.exe"
-          $installerOut = "dist\乐音乐-" + $env:TAG + "-windows-amd64-installer.exe"
+          $portable = "dist\windows-amd64.exe"
+          $installerOut = "dist\windows-amd64-installer.exe"
           Copy-Item "bin\LeMusic.exe" $portable
           $installer = Get-ChildItem bin -Filter "*-installer.exe" | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found in bin" }
@@ -232,11 +232,23 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: artifacts
           merge-multiple: true
-      - name: Generate checksums
+      - name: Prepare release filenames and checksums
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+          ls -lh artifacts
+          mkdir -p dist
+          mv artifacts/macos-universal.dmg "dist/乐音乐-${TAG}-macos-universal.dmg"
+          mv artifacts/macos-universal.zip "dist/乐音乐-${TAG}-macos-universal.zip"
+          mv artifacts/macos-first-open.txt "dist/首次打开说明.txt"
+          mv artifacts/linux-amd64.AppImage "dist/乐音乐-${TAG}-linux-amd64.AppImage"
+          mv artifacts/linux-amd64.deb "dist/乐音乐-${TAG}-linux-amd64.deb"
+          mv artifacts/linux-amd64.rpm "dist/乐音乐-${TAG}-linux-amd64.rpm"
+          mv artifacts/windows-amd64.exe "dist/乐音乐-${TAG}-windows-amd64.exe"
+          mv artifacts/windows-amd64-installer.exe "dist/乐音乐-${TAG}-windows-amd64-installer.exe"
           cd dist
           find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
           ls -lh
