@@ -463,6 +463,144 @@ func TestDownloadOneRangeChunks(t *testing.T) {
 	}
 }
 
+func TestDownloadOneRetryAfterPartialChunkDoesNotDuplicate(t *testing.T) {
+	const partial = 500000
+	body := patternBody(partial + 600000)
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, end, ok := parseReqRange(r.Header.Get("Range"))
+		if !ok {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		n := atomic.AddInt32(&attempts, 1)
+		if start >= len(body) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(body)))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if end >= len(body) {
+			end = len(body) - 1
+		}
+		chunk := body[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(body)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(chunk)))
+		w.WriteHeader(http.StatusPartialContent)
+		if n == 1 {
+			_, _ = w.Write(chunk[:100000])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("server does not support hijacking")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_, _ = w.Write(chunk)
+	}))
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "retry.mp3")
+	if err := os.WriteFile(out, body[:partial], 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := DownloadOne(context.Background(), srv.URL+"/retry.mp3", out, nil, 0, nil)
+	if got != len(body) {
+		t.Fatalf("DownloadOne = %d, want %d (attempts=%d)", got, len(body), atomic.LoadInt32(&attempts))
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, body) {
+		t.Fatalf("retried chunk duplicated/corrupted: len=%d want=%d", len(data), len(body))
+	}
+}
+
+func TestDownloadEntryStreamKeepsPrefixedPath(t *testing.T) {
+	body := patternBody(2048)
+	log := &rangeLog{}
+	srv := newRangeServer(body, log)
+	defer srv.Close()
+	dir := t.TempDir()
+	job := model.SongRow{
+		ID:       "s1",
+		Name:     "歌",
+		Artist:   "手",
+		Duration: "60",
+		Ext:      "mp3",
+		SizeText: "2 KB",
+		Bytes:    len(body),
+		Src:      "kuwo",
+		URL:      srv.URL + "/s.mp3",
+	}
+	var donePath string
+	DownloadEntry(context.Background(), []model.SongRow{job}, dir, []string{"stream"}, nil, func(e Event) {
+		if e.Kind == "done" {
+			donePath = e.Path
+		}
+	})
+	if donePath == "" || !strings.HasPrefix(filepath.Base(donePath), "@") {
+		t.Fatalf("stream done path = %q, want @-prefixed path", donePath)
+	}
+	if _, err := os.Stat(donePath); err != nil {
+		t.Fatalf("streamed file missing at @ path: %v", err)
+	}
+	base := strings.TrimPrefix(filepath.Base(donePath), "@")
+	if _, err := os.Stat(filepath.Join(dir, base)); !os.IsNotExist(err) {
+		t.Fatalf("stream mode should not finalize in download layer, found %q", base)
+	}
+}
+
+func TestFindLocalRequiresExtensionBoundary(t *testing.T) {
+	row := model.SongRow{Name: "晴天", Artist: "周杰伦"}
+	base := baseOfSong(row)
+
+	dir := t.TempDir()
+	exact := filepath.Join(dir, base+".mp3")
+	longer := filepath.Join(dir, base+" (Live).mp3")
+	if err := os.WriteFile(longer, []byte("live"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exact, []byte("exact"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindLocal(row, dir); got != exact {
+		t.Errorf("FindLocal = %q, want exact %q", got, exact)
+	}
+	if got := ResolveLocals([]model.SongRow{row}, dir)[0]; got != exact {
+		t.Errorf("ResolveLocals = %q, want exact %q", got, exact)
+	}
+
+	onlyLonger := t.TempDir()
+	if err := os.WriteFile(filepath.Join(onlyLonger, base+" (Live).mp3"), []byte("live"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindLocal(row, onlyLonger); got != "" {
+		t.Errorf("FindLocal matched longer prefix file %q", got)
+	}
+	if got := ResolveLocals([]model.SongRow{row}, onlyLonger)[0]; got != "" {
+		t.Errorf("ResolveLocals matched longer prefix file %q", got)
+	}
+
+	dirOnly := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirOnly, base+".mp3"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindLocal(row, dirOnly); got != "" {
+		t.Errorf("FindLocal matched directory %q", got)
+	}
+	if got := ResolveLocals([]model.SongRow{row}, dirOnly)[0]; got != "" {
+		t.Errorf("ResolveLocals matched directory %q", got)
+	}
+}
+
 func TestDownloadOneResume(t *testing.T) {
 	body := patternBody(2*ChunkSize + 100)
 	partial := 500000

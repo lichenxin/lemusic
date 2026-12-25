@@ -37,10 +37,11 @@ type State struct {
 
 // Player is the player state machine translated from player
 type Player struct {
-	List   []string // scan-mode playlist (full local paths, filename-sorted)
-	QName  []string // queue display names (unsanitized)
-	QLocal []string // queue local paths ("" = not yet downloaded -> streaming)
-	QTag   []string // queue sanitized base names (for .lrc lookup)
+	List   []string  // scan-mode playlist (full local paths, filename-sorted)
+	QName  []string  // queue display names (unsanitized)
+	QLocal []string  // queue local paths ("" = not yet downloaded -> streaming)
+	QTag   []string  // queue sanitized base names (for .lrc lookup)
+	QDur   []float64 // optional expected full durations for streaming items
 	OutDir string
 
 	Index      int // current index (-1 = none)
@@ -59,6 +60,10 @@ type Player struct {
 	StreamTotal      int
 	StreamDone       bool
 	StreamDur        float64
+	StreamBuiltDur   float64
+	StreamBuiltBytes int
+	StreamOpenPath   string
+	StreamEpoch      uint64
 	WantStream       bool
 	WantIndex        int
 	Waiting          bool
@@ -67,7 +72,6 @@ type Player struct {
 	WaitTicks        int
 	LastGot          int
 	OpenTicks        int
-	StreamBuiltBytes int
 	ShadowPos        float64
 	StreamOpened     bool
 
@@ -139,6 +143,17 @@ func fileExists(path string) bool {
 	}
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
+}
+
+func fileSize(path string) int64 {
+	if path == "" {
+		return 0
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return 0
+	}
+	return st.Size()
 }
 
 func dirExists(path string) bool {
@@ -277,9 +292,45 @@ func (p *Player) SetQueue(names, localPaths, tags []string, outdir string) {
 	p.QName = names
 	p.QLocal = localPaths
 	p.QTag = tags
+	p.QDur = nil
 	p.OutDir = outdir
 	p.Index = -1
 	p.Err = ""
+}
+
+// SetDurations sets optional expected full durations for queue items.
+func (p *Player) SetDurations(durs []float64) {
+	p.QDur = append([]float64(nil), durs...)
+}
+
+func (p *Player) durHint() float64 {
+	if p.Index >= 0 && p.Index < len(p.QDur) {
+		return p.QDur[p.Index]
+	}
+	return 0
+}
+
+func (p *Player) applySoundDuration(d float64) {
+	if d > 0 {
+		p.StreamBuiltDur = d
+	}
+	if p.StreamDone {
+		if d > 0 {
+			p.StreamDur = d
+		}
+		return
+	}
+	if hint := p.durHint(); hint > 0 {
+		if d > hint {
+			p.StreamDur = d
+		} else {
+			p.StreamDur = hint
+		}
+		return
+	}
+	if d > p.StreamDur {
+		p.StreamDur = d
+	}
 }
 
 func (p *Player) SetLocals(localPaths []string) {
@@ -479,7 +530,10 @@ func (p *Player) PlayIndex(i int) bool {
 		p.StreamGot = 0
 		p.StreamTotal = 0
 		p.StreamDur = 0
+		p.StreamBuiltDur = 0
+		p.StreamOpenPath = ""
 		p.StreamPath = ""
+		p.StreamDur = p.durHint()
 		p.WantStream = true
 		p.WantIndex = i
 		p.Playing = true
@@ -542,9 +596,14 @@ func (p *Player) Resume() bool {
 		return true
 	}
 	if p.Sound != nil && (!p.Streaming || p.StreamOpened) {
-		_ = p.Sound.Play()
-		p.Playing = true
-		return true
+		if !soundAtEnd(p.Sound) || (p.Streaming && !p.StreamDone) {
+			_ = p.Sound.Play()
+			p.Playing = true
+			return true
+		}
+		if p.Index >= 0 {
+			return p.PlayIndex(p.Index)
+		}
 	}
 	if p.Index < 0 && p.Count() > 0 {
 		return p.PlayIndex(0)
@@ -599,9 +658,23 @@ func (p *Player) SeekSeconds(s float64) bool {
 	if s < 0 {
 		s = 0
 	}
+	if d := p.Duration(); d > 0 && s > d {
+		s = d
+	}
 	if p.Streaming && !p.StreamDone && s > p.AvailSeconds()-0.3 {
 		p.BeginWait(s, true)
 		return true
+	}
+	if p.Streaming && p.StreamPath != "" &&
+		(p.Sound == nil || !p.StreamOpened || p.StreamOpenPath != p.StreamPath || s > p.StreamBuiltDur) {
+		if p.ResumeAt(s) {
+			return true
+		}
+		if !p.StreamDone {
+			p.BeginWait(s, true)
+			return true
+		}
+		return false
 	}
 	if p.Sound == nil || (p.Streaming && !p.StreamOpened) {
 		return false
@@ -609,6 +682,11 @@ func (p *Player) SeekSeconds(s float64) bool {
 	if !seekSound(p.Sound, s) {
 		return false
 	}
+	p.Waiting = false
+	p.WaitForSeek = false
+	p.WaitTicks = 0
+	p.WaitPos = s
+	p.ShadowPos = s
 	_ = p.Sound.Play()
 	p.Playing = true
 	return true
@@ -962,12 +1040,20 @@ func (p *Player) FinishStream(path string) {
 			p.QLocal[p.Index] = path
 		}
 	}
-	p.StreamGot = p.StreamTotal
+	if p.StreamTotal > 0 {
+		p.StreamGot = p.StreamTotal
+	}
 	if p.Waiting {
 		p.ResumeAt(p.WaitPos)
 		return
 	}
 	if p.Playing && p.StreamPath != "" {
+		if p.StreamOpened && p.StreamOpenPath == p.StreamPath && p.StreamBuiltBytes >= int(fileSize(p.StreamPath)) {
+			if p.Sound != nil {
+				p.applySoundDuration(p.Sound.Duration())
+			}
+			return
+		}
 		p.ResumeAt(p.Position())
 	}
 }
@@ -1026,13 +1112,12 @@ func (p *Player) TryOpenStream() {
 	if err != nil {
 		return
 	}
-	if d := s.Duration(); d > 0 {
-		p.StreamDur = d
-	}
+	p.applySoundDuration(s.Duration())
 	_ = s.SetVolume(p.EffectiveVolume())
 	_ = s.Play()
 	p.SwapSound(s)
 	p.StreamOpened = true
+	p.StreamOpenPath = p.StreamPath
 	p.StreamBuiltBytes = p.StreamGot
 	p.Playing = true
 	p.Err = ""
@@ -1076,38 +1161,65 @@ func (p *Player) TickWait() {
 	if p.WaitForSeek && p.WaitPos > p.AvailSeconds()-0.5 {
 		return
 	}
-	p.ResumeAt(p.WaitPos)
+	if !p.ResumeAt(p.WaitPos) {
+		p.Waiting = true
+	}
 }
 
-func (p *Player) ResumeAt(pos float64) {
-	p.StreamOpened = false
-	p.Waiting = false
-	p.WaitPos = pos
-	p.ShadowPos = pos
+func (p *Player) ResumeAt(pos float64) bool {
+	if pos < 0 {
+		pos = 0
+	}
 	if p.StreamPath == "" {
+		p.StreamOpened = false
+		p.Waiting = false
+		p.WaitPos = pos
+		p.ShadowPos = pos
 		p.CloseSound()
-		return
+		return false
 	}
 	s, err := p.loadSound(p.StreamPath)
 	if err != nil {
 		p.Waiting = true
 		p.WaitTicks = 0
-		return
+		p.StreamOpened = false
+		p.StreamOpenPath = ""
+		if p.Sound != nil {
+			_ = p.Sound.Stop()
+		}
+		return false
 	}
-	if d := s.Duration(); d > 0 {
-		p.StreamDur = d
-	}
-	_ = s.SetVolume(p.EffectiveVolume())
 	if pos > 0 {
-		seekSound(s, pos)
+		if !seekSound(s, pos) {
+			_ = s.Close()
+			p.Waiting = true
+			p.WaitTicks = 0
+			p.StreamOpened = false
+			p.StreamOpenPath = ""
+			if p.Sound != nil {
+				_ = p.Sound.Stop()
+			}
+			return false
+		}
+	}
+	p.StreamOpened = false
+	p.Waiting = false
+	p.WaitPos = pos
+	p.ShadowPos = pos
+	p.applySoundDuration(s.Duration())
+	_ = s.SetVolume(p.EffectiveVolume())
+	if p.Sound != nil {
+		_ = p.Sound.Stop()
 	}
 	_ = s.Play()
 	p.SwapSound(s)
 	p.StreamOpened = true
+	p.StreamOpenPath = p.StreamPath
 	p.StreamBuiltBytes = p.StreamGot
 	p.Playing = true
 	p.Err = ""
 	p.OpenTicks = 0
+	return true
 }
 
 func (p *Player) StreamPauseForRename() float64 {
@@ -1148,9 +1260,12 @@ func (p *Player) StreamSwitched(path string, pos float64) {
 }
 
 func (p *Player) ResetStream() {
+	p.StreamEpoch++
 	p.Streaming = false
 	p.StreamOpened = false
 	p.StreamBuiltBytes = 0
+	p.StreamBuiltDur = 0
+	p.StreamOpenPath = ""
 	p.StreamPath = ""
 	p.StreamGot = 0
 	p.StreamTotal = 0
@@ -1189,11 +1304,7 @@ func (p *Player) Tick() {
 	}
 	p.OpenTicks = 0
 	p.ShadowPos = p.Sound.Position()
-	if p.StreamDur <= 0 {
-		if dd := p.Sound.Duration(); dd > 0 {
-			p.StreamDur = dd
-		}
-	}
+	p.applySoundDuration(p.Sound.Duration())
 	if !soundAtEnd(p.Sound) {
 		return
 	}
@@ -1224,6 +1335,8 @@ func (p *Player) CloseSound() {
 		_ = p.Sound.Close()
 	}
 	p.Sound = nil
+	p.StreamBuiltDur = 0
+	p.StreamOpenPath = ""
 }
 
 func (p *Player) Close() {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +52,8 @@ type Service struct {
 	streamIndex   int
 	streamOutDir  string
 	streamDirNow  string
+	streamGen     uint64
+	streamEpoch   uint64
 
 	emitMu      sync.Mutex
 	stateEmitMu sync.Mutex
@@ -733,11 +737,18 @@ func (s *Service) PlayTable(rows []model.SongRow, row int, outDir string) bool {
 		tags[i] = model.SanitizeFilename(model.NameBase(r.Name, r.Artist))
 	}
 	locals := download.ResolveLocals2(rows, outDir, streamDir)
+	durs := make([]float64, len(rows))
+	for i, r := range rows {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(r.Duration), 64); err == nil && v > 0 {
+			durs[i] = v
+		}
+	}
 	s.mu.Lock()
 	s.playRows = append([]model.SongRow(nil), rows...)
 	s.mu.Unlock()
 	s.pMu.Lock()
 	s.pl.SetQueue(names, locals, tags, outDir)
+	s.pl.SetDurations(durs)
 	ok := s.pl.PlayAt(row)
 	s.pMu.Unlock()
 	if !ok {
@@ -745,7 +756,7 @@ func (s *Service) PlayTable(rows []model.SongRow, row int, outDir string) bool {
 	} else {
 		s.status(fmt.Sprintf("播放：%s（表里共 %d 首）", names[row], len(rows)))
 	}
-	s.lastLyricsKey = ""
+	s.resetLyricsKey()
 	s.emitPlayerStateNow()
 	return ok
 }
@@ -855,13 +866,15 @@ func (s *Service) tickLoop() {
 }
 
 func (s *Service) tick() {
-	s.drainStreamEvents()
 	s.pMu.Lock()
 	idx := s.pl.TakeStreamRequest()
+	epoch := s.pl.StreamEpoch
 	s.pMu.Unlock()
 	if idx >= 0 {
-		s.startStream(idx)
+		s.startStream(idx, epoch)
 	}
+	s.maybeCancelStaleStream()
+	s.drainStreamEvents()
 	s.pMu.Lock()
 	s.pl.Tick()
 	s.pMu.Unlock()
@@ -870,35 +883,40 @@ func (s *Service) tick() {
 	s.flushHistoryIfDue()
 }
 
+func (s *Service) streamPlayerMatchesLocked(idx int, epoch uint64) bool {
+	return s.pl.StreamEpoch == epoch && s.pl.Index == idx && s.pl.Streaming
+}
+
 func (s *Service) maybeCancelStaleStream() {
 	s.streamMu.Lock()
 	running := s.streamRunning
 	idx := s.streamIndex
+	epoch := s.streamEpoch
 	cancel := s.streamCancel
 	s.streamMu.Unlock()
 	if !running || idx < 0 {
 		return
 	}
 	s.pMu.Lock()
-	cur := s.pl.Index
-	streaming := s.pl.Streaming
+	stale := !s.streamPlayerMatchesLocked(idx, epoch)
 	s.pMu.Unlock()
-	if cur != idx || !streaming {
+	if stale {
 		if cancel != nil {
 			cancel()
 		}
 		s.streamMu.Lock()
-		if s.streamIndex == idx {
+		if s.streamIndex == idx && s.streamEpoch == epoch {
 			s.streamRunning = false
 			s.streamCh = nil
 			s.streamCancel = nil
 			s.streamIndex = -1
+			s.streamGen++
 		}
 		s.streamMu.Unlock()
 	}
 }
 
-func (s *Service) startStream(idx int) {
+func (s *Service) startStream(idx int, epoch uint64) {
 	s.mu.Lock()
 	if idx < 0 || idx >= len(s.playRows) {
 		s.mu.Unlock()
@@ -911,9 +929,10 @@ func (s *Service) startStream(idx int) {
 	label := job.Name + " - " + job.Artist
 
 	s.pMu.Lock()
-	alreadyLocal := s.pl.LocalAt(idx) != ""
+	current := s.streamPlayerMatchesLocked(idx, epoch)
+	alreadyLocal := current && s.pl.LocalAt(idx) != ""
 	s.pMu.Unlock()
-	if alreadyLocal {
+	if !current || alreadyLocal {
 		return
 	}
 	if err := os.MkdirAll(streamDir, 0o755); err != nil {
@@ -921,7 +940,7 @@ func (s *Service) startStream(idx int) {
 		return
 	}
 	s.streamMu.Lock()
-	if s.streamRunning && s.streamIndex == idx {
+	if s.streamRunning && s.streamIndex == idx && s.streamEpoch == epoch {
 		s.streamMu.Unlock()
 		return
 	}
@@ -935,13 +954,15 @@ func (s *Service) startStream(idx int) {
 	s.streamRunning = true
 	s.streamTag = label
 	s.streamIndex = idx
+	s.streamEpoch = epoch
 	s.streamOutDir = outDir
 	s.streamDirNow = streamDir
+	s.streamGen++
 	s.streamMu.Unlock()
 
 	go func() {
 		defer close(ch)
-		download.DownloadEntry(ctx, []model.SongRow{job}, streamDir, []string{"lyric"}, nil, func(ev download.Event) {
+		download.DownloadEntry(ctx, []model.SongRow{job}, streamDir, []string{"lyric", "stream"}, nil, func(ev download.Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -954,6 +975,7 @@ func (s *Service) startStream(idx int) {
 func (s *Service) drainStreamEvents() {
 	s.streamMu.Lock()
 	ch := s.streamCh
+	gen := s.streamGen
 	s.streamMu.Unlock()
 	if ch == nil {
 		return
@@ -968,83 +990,124 @@ func (s *Service) drainStreamEvents() {
 					s.streamRunning = false
 					s.streamCancel = nil
 					s.streamIndex = -1
+					s.streamGen++
 				}
 				s.streamMu.Unlock()
 				return
 			}
-			s.handleStreamEvent(ev)
+			s.handleStreamEvent(gen, ev)
 		default:
 			return
 		}
 	}
 }
 
-func (s *Service) handleStreamEvent(ev download.Event) {
+func (s *Service) moveStreamLyric(path, streamDir, outDir string) {
+	if path == "" || streamDir == "" || outDir == "" || streamDir == outDir {
+		return
+	}
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	for _, lext := range []string{".lrc", ".lrcx"} {
+		src := filepath.Join(streamDir, stem+lext)
+		dst := filepath.Join(outDir, stem+lext)
+		if _, err := os.Stat(src); err == nil {
+			if _, err2 := os.Stat(dst); err2 != nil {
+				_ = moveFile(src, dst)
+			}
+		}
+	}
+	s.markStateDirty()
+}
+
+func (s *Service) handleStreamEvent(gen uint64, ev download.Event) {
 	s.streamMu.Lock()
+	if s.streamGen != gen || !s.streamRunning {
+		s.streamMu.Unlock()
+		return
+	}
+	idx := s.streamIndex
+	epoch := s.streamEpoch
 	outDir := s.streamOutDir
 	streamDir := s.streamDirNow
 	tag := s.streamTag
 	s.streamMu.Unlock()
+	if idx < 0 {
+		return
+	}
 	switch ev.Kind {
 	case "start":
 		if ev.Path != "" {
 			s.pMu.Lock()
-			s.pl.BeginStream(ev.Path)
+			if s.streamPlayerMatchesLocked(idx, epoch) {
+				s.pl.BeginStream(ev.Path)
+			}
 			s.pMu.Unlock()
 			s.markStateDirty()
 		}
 	case "progress":
 		s.pMu.Lock()
-		s.pl.FeedBuffer(ev.Bytes, ev.Total)
+		if s.streamPlayerMatchesLocked(idx, epoch) {
+			s.pl.FeedBuffer(ev.Bytes, ev.Total)
+		}
 		s.pMu.Unlock()
 	case "done":
+		s.pMu.Lock()
+		if !s.streamPlayerMatchesLocked(idx, epoch) {
+			s.pMu.Unlock()
+			return
+		}
 		p := ev.Path
 		if p == "" {
-			s.pMu.Lock()
 			p = s.pl.StreamPath
-			s.pMu.Unlock()
 		}
 		finalPath := p
 		base := filepath.Base(p)
-		if strings.HasPrefix(base, "@") {
-			s.pMu.Lock()
+		targetName := strings.TrimPrefix(base, "@")
+		renameNeeded := targetName != base || (streamDir != "" && outDir != "" &&
+			filepath.Clean(filepath.Dir(p)) == filepath.Clean(streamDir) &&
+			filepath.Clean(streamDir) != filepath.Clean(outDir))
+		if renameNeeded {
 			pos := s.pl.StreamPauseForRename()
 			s.pMu.Unlock()
-			fin := filepath.Join(outDir, base[1:])
+			fin := filepath.Join(outDir, targetName)
 			renamed := false
-			_ = os.Remove(fin)
-			if err := os.Rename(p, fin); err == nil {
+			if err := moveFile(p, fin); err == nil {
 				finalPath = fin
 				renamed = true
 				// best-effort move sidecar lyrics next to the final audio
-				if streamDir != "" && streamDir != outDir {
-					stem := strings.TrimSuffix(base[1:], filepath.Ext(base[1:]))
+				if streamDir != "" && filepath.Clean(streamDir) != filepath.Clean(outDir) {
+					stem := strings.TrimSuffix(targetName, filepath.Ext(targetName))
 					for _, lext := range []string{".lrc", ".lrcx"} {
 						src := filepath.Join(streamDir, stem+lext)
 						dst := filepath.Join(outDir, stem+lext)
 						if _, err := os.Stat(src); err == nil {
 							if _, err2 := os.Stat(dst); err2 != nil {
-								_ = os.Rename(src, dst)
+								_ = moveFile(src, dst)
 							}
 						}
 					}
 				}
 			}
-			if renamed {
-				s.pMu.Lock()
-				s.pl.StreamSwitched(fin, pos)
-				s.pMu.Unlock()
+			applied := false
+			s.pMu.Lock()
+			if s.streamPlayerMatchesLocked(idx, epoch) {
+				if renamed {
+					s.pl.StreamSwitched(fin, pos)
+					s.pl.FinishStream(fin)
+				} else {
+					s.pl.FinishStream("")
+				}
+				applied = true
 			}
+			s.pMu.Unlock()
+			if applied {
+				s.syncLocals()
+				s.status("整首下载完成：" + tag + "（可以随便拖了）")
+			}
+			return
 		}
-		s.pMu.Lock()
 		s.pl.FinishStream(finalPath)
 		s.pMu.Unlock()
-		s.streamMu.Lock()
-		if s.streamCh != nil {
-			s.streamRunning = false
-			s.streamIndex = -1
-		}
-		s.streamMu.Unlock()
 		s.syncLocals()
 		s.status("整首下载完成：" + tag + "（可以随便拖了）")
 	case "fail", "fatal":
@@ -1052,22 +1115,63 @@ func (s *Service) handleStreamEvent(ev download.Event) {
 		if errText == "" {
 			errText = "下载失败"
 		}
+		applied := false
 		s.pMu.Lock()
-		s.pl.FailStream(errText)
+		if s.streamPlayerMatchesLocked(idx, epoch) {
+			s.pl.FailStream(errText)
+			applied = true
+		}
 		s.pMu.Unlock()
-		s.markStateDirty()
-		s.streamMu.Lock()
-		s.streamRunning = false
-		s.streamIndex = -1
-		s.streamMu.Unlock()
-		s.status("这首的下载没成功：" + errText)
+		if applied {
+			s.markStateDirty()
+			s.status("这首的下载没成功：" + errText)
+		}
 	case "cancelled":
-		s.markStateDirty()
-		s.streamMu.Lock()
-		s.streamRunning = false
-		s.streamIndex = -1
-		s.streamMu.Unlock()
+		if s.streamPlayerMatchesLocked(idx, epoch) {
+			s.markStateDirty()
+		}
+	case "lyric":
+		s.moveStreamLyric(ev.Path, streamDir, outDir)
 	}
+}
+
+func moveFile(src, dst string) error {
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(dst)
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Remove(src)
+	return nil
 }
 
 func (s *Service) syncLocals() {
@@ -1138,6 +1242,12 @@ func playerStructSig(p *player.Player) string {
 func (s *Service) markStateDirty() {
 	s.stateEmitMu.Lock()
 	s.stateDirty = true
+	s.stateEmitMu.Unlock()
+}
+
+func (s *Service) resetLyricsKey() {
+	s.stateEmitMu.Lock()
+	s.lastLyricsKey = ""
 	s.stateEmitMu.Unlock()
 }
 
@@ -1532,7 +1642,7 @@ func (s *Service) PlayLocalFiles(paths []string, index int) bool {
 	} else {
 		s.status("打不开这首音频（文件坏了？或本机没有可用的音频设备）")
 	}
-	s.lastLyricsKey = ""
+	s.resetLyricsKey()
 	s.emitPlayerStateNow()
 	return ok
 }

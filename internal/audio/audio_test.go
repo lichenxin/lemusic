@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -33,6 +34,42 @@ func writeWAV(t *testing.T, path string, seconds float64) {
 	}
 	if err := os.WriteFile(path, buf, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type partialStreamer struct{}
+
+func (partialStreamer) Stream(samples [][2]float64) (int, bool) {
+	for i := range samples {
+		samples[i] = [2]float64{1, 1}
+	}
+	if len(samples) > 2 {
+		return 2, false
+	}
+	return len(samples), false
+}
+
+func (partialStreamer) Err() error { return nil }
+
+func TestCountStreamerStaysMountedAfterEnd(t *testing.T) {
+	ended := new(atomic.Bool)
+	frames := new(atomic.Int64)
+	cs := &countStreamer{s: partialStreamer{}, frames: frames, ended: ended}
+	buf := make([][2]float64, 8)
+	n, ok := cs.Stream(buf)
+	if n != len(buf) || !ok {
+		t.Fatalf("Stream = (%d, %v), want (%d, true)", n, ok, len(buf))
+	}
+	if !ended.Load() {
+		t.Fatal("ended flag not set after decoder drained")
+	}
+	if frames.Load() != 2 {
+		t.Fatalf("frames = %d, want 2", frames.Load())
+	}
+	for i := 2; i < len(buf); i++ {
+		if buf[i] != [2]float64{} {
+			t.Fatalf("tail sample %d = %v, want silence", i, buf[i])
+		}
 	}
 }
 

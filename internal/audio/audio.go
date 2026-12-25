@@ -82,10 +82,14 @@ type countStreamer struct {
 func (c *countStreamer) Stream(samples [][2]float64) (int, bool) {
 	n, ok := c.s.Stream(samples)
 	c.frames.Add(int64(n))
-	if !ok {
+	if !ok || n < len(samples) {
 		c.ended.Store(true)
+		for i := n; i < len(samples); i++ {
+			samples[i] = [2]float64{}
+		}
+		return len(samples), true
 	}
-	return n, ok
+	return n, true
 }
 
 func (c *countStreamer) Err() error {
@@ -188,6 +192,9 @@ func (s *Sound) Play() error {
 		s.spawned = true
 	} else {
 		speaker.Lock()
+		if s.ctrl.Streamer == nil {
+			s.ctrl.Streamer = s.currentPipelineLocked()
+		}
 		s.ctrl.Paused = false
 		speaker.Unlock()
 	}
@@ -256,7 +263,7 @@ func (s *Sound) SetVolume(v float64) error {
 func (s *Sound) Seek(sec float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.decoder == nil {
+	if s.closed || s.decoder == nil || s.ctrl == nil {
 		return errors.New("no audio loaded")
 	}
 	if sec < 0 {
@@ -265,26 +272,32 @@ func (s *Sound) Seek(sec float64) error {
 	if s.dur > 0 && sec > s.dur {
 		sec = s.dur
 	}
+	if s.playing {
+		if err := initSpeaker(); err != nil {
+			return err
+		}
+	}
 	target := int(sec * float64(s.format.SampleRate))
+
+	// Hold the speaker lock across the decoder seek and pipeline swap so the
+	// audio thread never touches the decoder concurrently. The Ctrl stays
+	// mounted in the mixer and is never re-added, preventing duplicate entries.
+	speaker.Lock()
 	if err := s.decoder.Seek(target); err != nil {
+		speaker.Unlock()
 		return err
 	}
 	s.frames.Store(int64(sec * float64(OutputSampleRate)))
 	s.ended.Store(false)
-	// Remove the old pipeline from the mixer before swapping in a fresh one.
-	if s.spawned {
-		speaker.Lock()
-		s.ctrl.Paused = true
-		s.ctrl.Streamer = nil
-		speaker.Unlock()
-		s.spawned = false
-	}
-	if s.playing && s.ctrl != nil {
-		if err := initSpeaker(); err != nil {
-			return err
-		}
+	s.ctrl.Paused = true
+	s.ctrl.Streamer = s.currentPipelineLocked()
+	if s.playing {
 		s.ctrl.Paused = false
-		s.ctrl.Streamer = s.currentPipelineLocked()
+	}
+	spawned := s.spawned
+	speaker.Unlock()
+
+	if s.playing && !spawned {
 		speaker.Play(s.ctrl)
 		s.spawned = true
 	}

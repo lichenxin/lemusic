@@ -620,6 +620,107 @@ func TestStreamingPlayWaitResume(t *testing.T) {
 	check(t, !p.Waiting && len(b.sounds) == 3 && b.last().pos == 100, "new data resumes at wait position")
 }
 
+func TestSeekDuringBufferedWaitCancelsOldTarget(t *testing.T) {
+	b := &fakeBackend{duration: 100}
+	p := New(b.factory)
+	p.SetQueue([]string{"A"}, []string{""}, []string{"A"}, t.TempDir())
+	check(t, p.PlayIndex(0), "streaming play")
+	part := "/tmp/@A.part"
+	p.BeginStream(part)
+	check(t, p.StreamOpened && len(b.sounds) == 1, "stream opened")
+	p.FeedBuffer(500, 1000)
+	check(t, near(p.AvailSeconds(), 50), "half buffered")
+
+	check(t, p.SeekSeconds(150), "seek beyond duration clamps")
+	check(t, p.Waiting && p.WaitForSeek && near(p.WaitPos, 100), "clamped target waits at duration")
+	check(t, p.SeekSeconds(80), "seek beyond buffer enters wait")
+	check(t, p.Waiting && near(p.WaitPos, 80), "waiting for 80s")
+	s0 := b.last()
+	check(t, !s0.playing, "sound stopped while waiting")
+
+	check(t, p.SeekSeconds(30), "seek within buffer while waiting")
+	check(t, !p.Waiting && !p.WaitForSeek && near(p.WaitPos, 30), "old wait target cleared")
+	check(t, near(s0.pos, 30) && s0.playing && p.Playing, "sound seeks and resumes at new target")
+
+	p.FeedBuffer(750, 1000)
+	p.Tick()
+	check(t, !p.Waiting && len(b.sounds) == 1, "buffer growth must not rebuild to stale wait target")
+	check(t, near(p.Position(), 30), "position stays at user seek target")
+}
+
+func TestStreamingDurationHintAndSeekBeyondSnapshot(t *testing.T) {
+	b := &fakeBackend{duration: 30}
+	p := New(b.factory)
+	p.SetQueue([]string{"A"}, []string{""}, []string{"A"}, t.TempDir())
+	p.SetDurations([]float64{300})
+	check(t, p.PlayIndex(0), "streaming play with hint")
+	check(t, near(p.Duration(), 300), "duration uses expected full duration before open")
+	p.BeginStream("/tmp/@A.mp3")
+	check(t, near(p.Duration(), 300), "partial duration must not overwrite expected hint")
+	check(t, near(p.StreamBuiltDur, 30), "built duration tracks partial decoder")
+	p.FeedBuffer(500, 1000)
+	check(t, near(p.AvailSeconds(), 150), "avail uses full duration * byte ratio")
+
+	check(t, p.SeekSeconds(100), "seek within downloaded range rebuilds at target")
+	check(t, len(b.sounds) == 2, "rebuilt sound when target beyond snapshot")
+	check(t, near(b.last().pos, 100) && b.last().playing && p.Playing, "new sound seeks to target")
+	check(t, near(p.StreamBuiltDur, 30), "built duration refreshed from reopened partial")
+}
+
+func TestResumeAtSeekFailureKeepsWaiting(t *testing.T) {
+	b := &fakeBackend{duration: 100, seekErr: errors.New("short partial")}
+	p := New(b.factory)
+	p.SetQueue([]string{"A"}, []string{""}, []string{"A"}, t.TempDir())
+	check(t, p.PlayIndex(0), "streaming play")
+	p.BeginStream("/tmp/@A.mp3")
+	old := b.last()
+	check(t, old != nil && p.StreamOpened, "partial opened")
+	p.BeginWait(80, true)
+	p.FeedBuffer(1000, 1000)
+	p.Tick()
+	check(t, p.Waiting && !p.StreamOpened, "failed seek keeps waiting")
+	check(t, old != nil && !old.playing, "old sound stopped on seek failure")
+	check(t, len(b.sounds) == 2 && b.sounds[1].closed && near(b.sounds[1].pos, 0),
+		"failed new sound closed instead of playing from 0")
+}
+
+func TestStreamSwitchedThenFinishSingleRebuild(t *testing.T) {
+	dir := t.TempDir()
+	part := filepath.Join(dir, "@A.mp3")
+	final := filepath.Join(dir, "A.mp3")
+	b := &fakeBackend{duration: 100}
+	p := New(b.factory)
+	p.SetQueue([]string{"A"}, []string{""}, []string{"A"}, dir)
+	check(t, p.PlayIndex(0), "streaming play")
+	p.BeginStream(part)
+	p.FeedBuffer(1000, 1000)
+	b.last().pos = 42
+	pos := p.StreamPauseForRename()
+	p.StreamSwitched(final, pos)
+	check(t, len(b.sounds) == 2 && p.StreamOpened, "switched rebuilt final once")
+	p.FinishStream(final)
+	check(t, len(b.sounds) == 2, "finish must not rebuild final file a second time")
+	check(t, p.StreamDone && p.StreamOpened && near(p.Position(), 42), "state after finish")
+}
+
+func TestResumeAfterEndRestartsCurrentTrack(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.mp3")
+	bPath := filepath.Join(dir, "b.mp3")
+	writeFile(t, a, "x")
+	writeFile(t, bPath, "x")
+	b := &fakeBackend{duration: 10}
+	p := New(b.factory)
+	p.SetQueue([]string{"A", "B"}, []string{a, bPath}, []string{"A", "B"}, dir)
+	p.LoopMode = LoopOff
+	check(t, p.PlayIndex(1), "play last")
+	b.last().pos = 10
+	p.Tick()
+	check(t, !p.Playing && p.Index == 1 && p.EndedCount == 1 && len(b.sounds) == 1, "stops at list end")
+	check(t, p.Play() && p.Playing && p.Index == 1, "play after end restarts current track")
+	check(t, len(b.sounds) == 2 && b.last().playing && near(b.last().pos, 0), "reloaded current track from start")
+}
+
 func TestStreamingGrowthRebuildAndCompletion(t *testing.T) {
 	dir := t.TempDir()
 	b := &fakeBackend{duration: 100}

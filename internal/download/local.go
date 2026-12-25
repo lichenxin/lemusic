@@ -132,7 +132,7 @@ func FindLocal(row model.SongRow, outDir string) string {
 		if strings.HasPrefix(s, "@") {
 			continue
 		}
-		if len(s) > len(base)+1 && strings.HasPrefix(s, base) {
+		if strings.HasPrefix(s, base+".") {
 			if !IsLyricName(s) {
 				full := filepath.Join(outDir, s)
 				if fileExists(full) {
@@ -179,7 +179,7 @@ func ResolveLocals(rows []model.SongRow, outDir string) []string {
 		hit := ""
 		if base != "" {
 			for _, s := range names {
-				if len(s) > len(base)+1 && strings.HasPrefix(s, base) {
+				if strings.HasPrefix(s, base+".") {
 					full := filepath.Join(outDir, s)
 					if fileExists(full) && !TrialLocalFile(full) {
 						hit = full
@@ -235,8 +235,8 @@ func atoiLoose(s string) int {
 }
 
 func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func fileSize(path string) int {

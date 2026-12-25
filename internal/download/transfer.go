@@ -16,14 +16,35 @@ import (
 	"github.com/lichenxin/lemusic/internal/source/thirdparty"
 )
 
+const idleReadTimeout = 60 * time.Second
+
 var dlClient = func() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	return &http.Client{
-		Timeout:   30 * time.Second,
 		Transport: tr,
 	}
 }()
+
+type idleTimeoutBody struct {
+	rc     io.ReadCloser
+	timer  *time.Timer
+	cancel context.CancelFunc
+}
+
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if n > 0 {
+		b.timer.Reset(idleReadTimeout)
+	}
+	return n, err
+}
+
+func (b *idleTimeoutBody) Close() error {
+	b.timer.Stop()
+	b.cancel()
+	return b.rc.Close()
+}
 
 // waitCmd mirrors the original waitcmd: a non-blocking receive of one command;
 // "pause" blocks until "resume" (proceed), "cancel" (cancel) or channel close
@@ -99,14 +120,20 @@ func downloadOne(ctx context.Context, link, outPath, src string, ctrl <-chan str
 			return -2
 		}
 		end := got + ChunkSize - 1
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+		reqCtx, cancelReq := context.WithCancel(ctx)
+		idle := time.AfterFunc(idleReadTimeout, cancelReq)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, link, nil)
 		if err != nil {
+			idle.Stop()
+			cancelReq()
 			return -1
 		}
 		PrepareFor(req, src)
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", got, end))
 		resp, err := dlClient.Do(req)
 		if err != nil {
+			idle.Stop()
+			cancelReq()
 			if ctx.Err() != nil {
 				return -2
 			}
@@ -116,6 +143,7 @@ func downloadOne(ctx context.Context, link, outPath, src string, ctrl <-chan str
 			}
 			continue
 		}
+		resp.Body = &idleTimeoutBody{rc: resp.Body, timer: idle, cancel: cancelReq}
 		status := resp.StatusCode
 		if status == http.StatusOK {
 			f, ferr := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
@@ -223,6 +251,11 @@ func downloadOne(ctx context.Context, link, outPath, src string, ctrl <-chan str
 		if rerr != nil && rerr != io.EOF {
 			if ctx.Err() != nil {
 				return -2
+			}
+			// Drop bytes appended by this failed chunk so the retry resumes
+			// from the last complete offset instead of duplicating them.
+			if err := os.Truncate(outPath, int64(got)); err != nil {
+				return -1
 			}
 			retries++
 			if retries > MaxRetry {
@@ -341,7 +374,7 @@ func DownloadEntryShard(ctx context.Context, jobs []model.SongRow, outDir string
 			got := downloadOne(ctx, link, outPath, jobSrc(job), ctrl, i, onEvent)
 			if got > 0 {
 				realPath := outPath
-				if outPath != finalPath {
+				if outPath != finalPath && !HasFlag(flags, "stream") {
 					if finalizeDownload(outPath, finalPath) {
 						realPath = finalPath
 					}
