@@ -1,0 +1,247 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and release (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.27.5'
+  NODE_VERSION: '24'
+  WAILS_VERSION: 'v3.2.0'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER=$(awk '/^info:/{f=1;next} f && /^  version:/{v=$2; gsub(/["\r]/,"",v); print v; exit}' build/config.yml)
+          if [ -z "$VER" ] || [ "v$VER" != "$TAG" ]; then
+            echo "tag ($TAG) does not match build/config.yml version (v$VER)" >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install wails3
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build macOS universal app and dmg
+        run: |
+          wails3 task darwin:package:universal
+          wails3 task darwin:create:dmg
+      - name: Prepare artifacts
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp bin/LeMusic.dmg "dist/LeMusic-${TAG}-macos-universal.dmg"
+          ditto -c -k --sequesterRsrc --keepParent bin/LeMusic.app "dist/LeMusic-${TAG}-macos-universal.zip"
+          codesign --verify --deep --strict bin/LeMusic.app
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
+            libasound2-dev libx11-dev \
+            libfuse2t64 desktop-file-utils
+      - name: Install wails3
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build Linux packages
+        run: |
+          set -euo pipefail
+          wails3 task linux:build ARCH=amd64
+          wails3 task linux:create:appimage ARCH=amd64
+          wails3 task linux:create:deb ARCH=amd64
+          wails3 task linux:create:rpm ARCH=amd64
+      - name: Prepare artifacts
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -lh bin
+          appimage=$(ls bin/*.AppImage bin/*.appimage 2>/dev/null | head -n 1)
+          deb=$(ls bin/*.deb 2>/dev/null | head -n 1)
+          rpm=$(ls bin/*.rpm 2>/dev/null | head -n 1)
+          [ -n "$appimage" ] || { echo "AppImage not found" >&2; exit 1; }
+          [ -n "$deb" ] || { echo "deb not found" >&2; exit 1; }
+          [ -n "$rpm" ] || { echo "rpm not found" >&2; exit 1; }
+          cp "$appimage" "dist/LeMusic-${TAG}-linux-amd64.AppImage"
+          cp "$deb" "dist/LeMusic-${TAG}-linux-amd64.deb"
+          cp "$rpm" "dist/LeMusic-${TAG}-linux-amd64.rpm"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install wails3
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build Windows exe and NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          wails3 task windows:build ARCH=amd64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wails3 task windows:package ARCH=amd64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare artifacts
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "bin/LeMusic.exe" "dist/LeMusic-${env:TAG}-windows-amd64.exe"
+          $installer = Get-ChildItem bin -Filter "*-installer.exe" | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found in bin" }
+          Copy-Item $installer.FullName "dist/LeMusic-${env:TAG}-windows-amd64-installer.exe"
+          Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  release:
+    needs: [prepare, macos, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## 乐音乐 ${TAG}
+
+          多音源音乐搜索、边下边播与下载桌面应用（Go + Wails v3 + Vue 3）。
+
+          ### 功能摘要
+          - 多音源搜索：酷我 / 网易云 / 酷狗 / QQ 音乐 / 音乐库
+          - 下载管理：分片续传、暂停恢复、多首并行、历史与已下载管理
+          - 播放：内置播放条、逐字/译文/纯文本歌词浮层、边下边播
+          - 本地播放：递归/单目录扫描，跨重启记住目录，同名歌词自动识别
+          - 界面：深空蓝紫暗色主题、16px 字号基准、快捷键（空格 / Esc / ←→）
+
+          ### 下载产物
+          - macOS（universal x86_64 + arm64）：\`LeMusic-${TAG}-macos-universal.dmg\`、\`LeMusic-${TAG}-macos-universal.zip\`
+          - Windows amd64：\`LeMusic-${TAG}-windows-amd64-installer.exe\`（NSIS 安装包）、\`LeMusic-${TAG}-windows-amd64.exe\`（便携版）
+          - Linux amd64：\`LeMusic-${TAG}-linux-amd64.AppImage\`、\`.deb\`、\`.rpm\`
+          - 校验文件：\`SHA256SUMS.txt\`
+
+          > macOS 包为 ad-hoc 签名，未做 Apple Developer ID 公证；Windows 包未做代码签名。
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "乐音乐 ${TAG}" --notes-file release-notes.md --verify-tag
+          fi

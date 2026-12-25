@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "1.0.0",
+		"product_version": "1.0.0"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "1.0.0",
+			"ProductVersion": "1.0.0",
+			"CompanyName": "LeMusic",
+			"FileDescription": "多音源音乐搜索、边下边播与下载",
+			"LegalCopyright": "© 2026 乐音乐",
+			"ProductName": "乐音乐",
+			"Comments": "乐音乐 - 多源音乐搜索、边下边播与下载"
+		}
+	}
+}

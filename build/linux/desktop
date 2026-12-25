@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=乐音乐
+Comment=多音源音乐搜索、边下边播与下载
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/LeMusic %u
+Terminal=false
+Type=Application
+Icon=LeMusic
+Categories=Utility;
+StartupWMClass=LeMusic
+
+ 

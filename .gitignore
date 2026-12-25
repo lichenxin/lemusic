@@ -1,0 +1,17 @@
+downloads/
+*.lenb
+dist/
+vendor/
+.cm
+
+# Wails
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+
+.idea/
+.DS_Store
+/lemusic
+*.syso
