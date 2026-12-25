@@ -197,4 +197,42 @@ const hasRealLines = computed(() => {
   max-width: 24rem;
 }
 .empty-icon { opacity: 0.5; }
+
+@media (max-width: 768px) {
+  .lyric-panel {
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    z-index: 45;
+  }
+  .lyric-head {
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding: 0.75rem 0.85rem;
+  }
+  .title {
+    flex: 1 1 55%;
+    min-width: 0;
+  }
+  .spacer { display: none; }
+  .close-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+    min-width: 44px;
+    min-height: 44px;
+    margin-left: auto;
+  }
+  .lyric-head .btn.sm {
+    min-height: 44px;
+    height: auto;
+  }
+  .lyric-list { padding: 2rem 1rem; }
+  .lyric-line.current { font-size: 1.15rem; }
+  .empty { max-width: none; padding: 0 0.5rem; }
+}
 </style>

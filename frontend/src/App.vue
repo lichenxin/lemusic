@@ -228,4 +228,39 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   from { opacity: 0; transform: translate(-50%, 0.5rem); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
+
+@media (max-width: 768px) {
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+  }
+  .titlebar {
+    height: auto;
+    min-height: calc(2.9rem + env(safe-area-inset-top));
+    padding: calc(env(safe-area-inset-top) + 0.25rem) calc(env(safe-area-inset-right) + 0.6rem)
+      0.25rem calc(env(safe-area-inset-left) + 0.6rem);
+    --wails-draggable: no-drag;
+  }
+  .brand-ver { display: none; }
+  .main { flex: none; }
+  .confirm-panel { width: 100%; }
+  .confirm-body {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 1rem 1rem 0.75rem;
+    gap: 0.65rem;
+  }
+  .confirm-text { padding-top: 0; font-size: 0.98rem; }
+  .toast {
+    left: 0.75rem;
+    right: 0.75rem;
+    top: calc(env(safe-area-inset-top) + 3.6rem);
+    bottom: auto;
+    transform: none;
+    max-width: none;
+    white-space: normal;
+    text-align: center;
+    animation: fadeIn 0.2s var(--ease);
+  }
+}
 </style>

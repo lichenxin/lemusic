@@ -19,6 +19,7 @@ import {
   FileAudio,
   ChevronLeft,
   ChevronRight,
+  MoreHorizontal,
 } from 'lucide-vue-next'
 import {
   state,
@@ -166,12 +167,62 @@ function isSearchPlaying(idx: number, row: SongRow): boolean {
 }
 
 const menu = ref<{ x: number; y: number; idx: number } | null>(null)
+let menuOpenedAt = 0
+let pressTimer: number | undefined
+let pressStart = { x: 0, y: 0, idx: -1 }
+let longPressFired = false
+let suppressClickUntil = 0
+
+function showMenu(x: number, y: number, idx: number) {
+  menu.value = { x, y, idx }
+  menuOpenedAt = Date.now()
+}
 
 function onContextMenu(e: MouseEvent, idx: number) {
-  menu.value = { x: e.clientX, y: e.clientY, idx }
+  showMenu(e.clientX, e.clientY, idx)
+}
+
+function openMenuForRow(e: MouseEvent, idx: number) {
+  const x = e.clientX || window.innerWidth - 16
+  const y = e.clientY || window.innerHeight - 16
+  showMenu(x, y, idx)
+}
+
+function onRowPointerDown(e: PointerEvent, idx: number) {
+  if (e.pointerType === 'mouse') return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('button, input, label, a')) return
+  pressStart = { x: e.clientX, y: e.clientY, idx }
+  longPressFired = false
+  window.clearTimeout(pressTimer)
+  pressTimer = window.setTimeout(() => {
+    longPressFired = true
+    showMenu(pressStart.x, pressStart.y, pressStart.idx)
+  }, 480)
+}
+
+function cancelLongPress() {
+  window.clearTimeout(pressTimer)
+  pressTimer = undefined
+  if (longPressFired) {
+    longPressFired = false
+    suppressClickUntil = Date.now() + 400
+  }
+}
+
+function onRowPointerMove(e: PointerEvent) {
+  if (Math.abs(e.clientX - pressStart.x) > 10 || Math.abs(e.clientY - pressStart.y) > 10) {
+    cancelLongPress()
+  }
 }
 
 function closeMenu() {
+  menu.value = null
+}
+
+function onWindowClick() {
+  if (Date.now() - menuOpenedAt < 350) return
+  if (Date.now() < suppressClickUntil) return
   menu.value = null
 }
 
@@ -185,8 +236,8 @@ async function menuRevealLocal() {
   else setStatus('本地还没有这首歌')
 }
 
-onMounted(() => window.addEventListener('click', closeMenu))
-onUnmounted(() => window.removeEventListener('click', closeMenu))
+onMounted(() => window.addEventListener('click', onWindowClick))
+onUnmounted(() => window.removeEventListener('click', onWindowClick))
 </script>
 
 <template>
@@ -215,16 +266,18 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 
       <div class="source-row">
         <span class="label">音源</span>
-        <label
-          v-for="s in state.sources.filter((x) => x.enabled)"
-          :key="s.id"
-          class="src-chip"
-          :class="{ on: activeSourceIds().includes(s.id) }"
-          :title="s.desc"
-        >
-          <input type="checkbox" :checked="activeSourceIds().includes(s.id)" @change="toggleSource(s.id)" />
-          <span>{{ s.name }}</span>
-        </label>
+        <div class="src-chips">
+          <label
+            v-for="s in state.sources.filter((x) => x.enabled)"
+            :key="s.id"
+            class="src-chip"
+            :class="{ on: activeSourceIds().includes(s.id) }"
+            :title="s.desc"
+          >
+            <input type="checkbox" :checked="activeSourceIds().includes(s.id)" @change="toggleSource(s.id)" />
+            <span>{{ s.name }}</span>
+          </label>
+        </div>
         <span class="spacer"></span>
         <div class="filter-box">
           <ListFilter :size="15" :stroke-width="1.9" />
@@ -307,34 +360,45 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
             :class="{ 'row-checked': isChecked(idx), 'row-playing': isSearchPlaying(idx, row) }"
             @dblclick="onRowDoubleClick(idx)"
             @contextmenu.prevent="onContextMenu($event, idx)"
+            @pointerdown="onRowPointerDown($event, idx)"
+            @pointerup="cancelLongPress"
+            @pointercancel="cancelLongPress"
+            @pointerleave="cancelLongPress"
+            @pointermove="onRowPointerMove"
           >
-            <td class="col-chk">
+            <td class="col-chk" data-label="">
               <input type="checkbox" :checked="isChecked(idx)" @change="toggleSelect(idx)" />
             </td>
-            <td class="col-name" :title="row.name">
+            <td class="col-name" data-label="歌名" :title="row.name">
               <span class="name-cell">
                 <AudioLines v-if="isSearchPlaying(idx, row)" :size="15" class="playing-mark" />
                 <span class="name-text">{{ row.name }}</span>
               </span>
             </td>
-            <td class="col-artist" :title="row.artist">{{ row.artist }}</td>
-            <td class="col-album" :title="row.album">{{ row.album }}</td>
-            <td class="col-dur">{{ durText(row.duration) }}</td>
-            <td class="col-ext">
+            <td class="col-artist" data-label="歌手" :title="row.artist">{{ row.artist }}</td>
+            <td class="col-album" data-label="专辑" :title="row.album">{{ row.album }}</td>
+            <td class="col-dur" data-label="时长">{{ durText(row.duration) }}</td>
+            <td class="col-ext" data-label="格式">
               <span class="tag" :class="'ext-' + (row.ext || 'none')">{{ row.ext || '-' }}</span>
             </td>
-            <td class="col-size">{{ row.sizeText || '-' }}</td>
-            <td class="col-src">{{ sourceName[row.src || 'kuwo'] || row.src || '酷我' }}</td>
+            <td class="col-size" data-label="大小">{{ row.sizeText || '-' }}</td>
+            <td class="col-src" data-label="来源">{{ sourceName[row.src || 'kuwo'] || row.src || '酷我' }}</td>
             <td class="col-act">
               <button class="icon-btn act-btn" title="播放 / 边下边播" @click.stop="playFromRow(idx)">
                 <Play :size="16" :stroke-width="2" />
+                <span class="act-label">播放</span>
               </button>
               <button class="icon-btn act-btn" title="下载这一首" @click.stop="downloadOne(row)">
                 <ArrowDownToLine :size="16" :stroke-width="2" />
+                <span class="act-label">下载</span>
+              </button>
+              <button class="icon-btn act-btn more-btn" title="更多操作" @click.stop="openMenuForRow($event, idx)">
+                <MoreHorizontal :size="16" :stroke-width="2" />
+                <span class="act-label">更多</span>
               </button>
             </td>
           </tr>
-          <tr v-if="filtered.length === 0">
+          <tr v-if="filtered.length === 0" class="empty-row">
             <td colspan="9" class="empty">
               <div class="empty-inner">
                 <LoaderCircle v-if="state.searching" :size="30" class="spin empty-icon" />
@@ -375,32 +439,34 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
             :title="file.path"
             @dblclick="playLocalTrack(idx)"
           >
-            <td class="col-idx">{{ idx + 1 }}</td>
-            <td class="col-name" :title="file.title || file.name">
+            <td class="col-idx" data-label="序号">{{ idx + 1 }}</td>
+            <td class="col-name" data-label="歌名" :title="file.title || file.name">
               <span class="name-cell">
                 <AudioLines v-if="isLocalPlaying(idx, file)" :size="15" class="playing-mark" />
                 <span class="name-text">{{ file.title || file.name }}</span>
               </span>
             </td>
-            <td class="col-artist" :title="file.artist">{{ file.artist || '—' }}</td>
-            <td class="col-ext">
+            <td class="col-artist" data-label="歌手" :title="file.artist">{{ file.artist || '—' }}</td>
+            <td class="col-ext" data-label="格式">
               <span class="tag" :class="'ext-' + (file.ext || 'none')">{{ file.ext || '-' }}</span>
             </td>
-            <td class="col-size">{{ sizeText(file.size) }}</td>
-            <td class="col-lyric">
+            <td class="col-size" data-label="大小">{{ sizeText(file.size) }}</td>
+            <td class="col-lyric" data-label="歌词">
               <span class="tag" :class="file.hasLyric ? 'tag-lyric' : ''">{{ file.hasLyric ? '有' : '-' }}</span>
             </td>
-            <td class="col-time">{{ stamp(file.modTime) }}</td>
+            <td class="col-time" data-label="修改时间">{{ stamp(file.modTime) }}</td>
             <td class="col-act">
               <button class="icon-btn act-btn" title="播放（从这首起播）" @click.stop="playLocalTrack(idx)">
                 <Play :size="16" :stroke-width="2" />
+                <span class="act-label">播放</span>
               </button>
               <button class="icon-btn act-btn" title="在文件夹中显示" @click.stop="reveal(file.path)">
                 <FolderSearch :size="16" :stroke-width="2" />
+                <span class="act-label">定位</span>
               </button>
             </td>
           </tr>
-          <tr v-if="filteredLocal.length === 0">
+          <tr v-if="filteredLocal.length === 0" class="empty-row">
             <td colspan="8" class="empty">
               <div class="empty-inner">
                 <LoaderCircle v-if="state.localLoading" :size="30" class="spin empty-icon" />
@@ -528,6 +594,13 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 .search-btn { min-width: 5.6rem; }
 
 .source-row { flex-wrap: wrap; }
+.src-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .src-chip {
   display: inline-flex;
   align-items: center;
@@ -667,6 +740,8 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 .col-act { width: 5.4rem; }
 .act-btn { width: 1.75rem; height: 1.75rem; }
 .act-btn svg { width: 1rem; height: 1rem; }
+.act-label { display: none; }
+.more-btn { display: none; }
 .act-btn:hover { color: var(--accent); background: var(--accent-soft); }
 .local-table .col-name { width: 32%; }
 .local-table .col-artist { width: 18%; }
@@ -754,5 +829,366 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 @keyframes playingPulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
+}
+
+@media (max-width: 768px) {
+  .search-page {
+    flex: none;
+    min-height: 0;
+    gap: 0.55rem;
+    padding: 0.6rem 0.65rem
+      calc(var(--player-bar-h, 10.75rem) + env(safe-area-inset-bottom) + 1.2rem);
+  }
+  .toolbar-card {
+    gap: 0.5rem;
+    padding: 0.65rem;
+  }
+
+  .search-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+  .search-box {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+  }
+  .search-box .kw {
+    min-width: 0;
+    padding: 0.68rem 0;
+    font-size: 1rem;
+  }
+  .search-btn {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 5.2rem;
+  }
+  .search-row > .btn:not(.search-btn) {
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .source-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .source-row > .label { flex-shrink: 0; }
+  .src-chips {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 0.45rem;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .src-chips::-webkit-scrollbar { display: none; }
+  .src-chip {
+    flex: 0 0 auto;
+    min-height: 2.4rem;
+    padding: 0.34rem 0.78rem;
+    font-size: 0.9rem;
+  }
+  .source-row > .filter-box { flex: 1 0 100%; }
+  .filter-box { width: 100%; }
+  .filter-box .filter,
+  .local-filter .filter {
+    width: 100%;
+    min-width: 0;
+    font-size: 1rem;
+  }
+  .spacer { display: none; }
+  .label { display: block; }
+
+  .action-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+  .action-row .btn { width: 100%; }
+  .action-row > .btn.primary,
+  .action-row > .chk,
+  .action-row > .label { grid-column: 1 / -1; }
+  .action-row > .dir {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    font-size: 1rem;
+    grid-column: auto;
+  }
+  .action-row > .btn:last-child { grid-column: 1 / -1; }
+  .chk {
+    min-height: 2.75rem;
+    justify-content: flex-start;
+    font-size: 0.92rem;
+  }
+  .divider { display: none; }
+
+  .local-bar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .local-bar > .btn {
+    flex: 1 1 calc(50% - 0.25rem);
+    width: auto;
+  }
+  .local-bar > .local-dir {
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+  .local-bar > .local-count {
+    flex: 0 0 auto;
+    align-self: auto;
+  }
+  .local-bar > .btn:last-child {
+    flex: 0 0 auto;
+    margin-left: auto;
+    width: auto;
+  }
+  .local-hint { white-space: normal; }
+
+  .table-wrap {
+    flex: none;
+    overflow: visible;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .results,
+  .results tbody,
+  .results tr,
+  .results td {
+    display: block;
+    width: auto;
+  }
+  .results {
+    border-collapse: separate;
+    font-size: 0.95rem;
+  }
+  .results thead { display: none; }
+  .results tbody tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.16rem 0.4rem;
+    margin-bottom: 0.55rem;
+    padding: 0.6rem 0.7rem;
+    background: linear-gradient(180deg, rgba(24, 28, 42, 0.92), rgba(17, 20, 30, 0.92));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+  }
+  .results tbody tr.row-playing {
+    box-shadow: 0.16rem 0 0 0 var(--accent) inset;
+  }
+  .results tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 0.12rem 0;
+    border: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    text-align: left;
+  }
+  .results tbody td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    color: var(--text-faint);
+    font-size: 0.78rem;
+    text-align: left;
+  }
+  .results tbody td.col-chk::before { content: none; }
+  .results tbody td.col-chk {
+    position: absolute;
+    top: 0.6rem;
+    right: 0.6rem;
+    padding: 0;
+    z-index: 1;
+  }
+  .results tbody td.col-name {
+    display: block;
+    flex: 1 0 100%;
+    padding: 0 2.2rem 0 0;
+    text-align: left;
+  }
+  .results tbody td.col-name::before { content: none; }
+  .results tbody td.col-name .name-cell {
+    justify-content: flex-start;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .results tbody td.col-name .name-text {
+    white-space: normal;
+    word-break: break-word;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .results tbody td.col-artist,
+  .results tbody td.col-album {
+    display: block;
+    flex: 1 0 100%;
+    padding: 0;
+    text-align: left;
+    font-size: 0.85rem;
+    line-height: 1.35;
+  }
+  .results tbody td.col-artist::before,
+  .results tbody td.col-album::before { content: none; }
+  .results tbody td.col-artist { color: var(--text-dim); }
+  .results tbody td.col-album {
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .results tbody td.col-dur,
+  .results tbody td.col-ext,
+  .results tbody td.col-size,
+  .results tbody td.col-src,
+  .results tbody td.col-idx,
+  .results tbody td.col-lyric,
+  .results tbody td.col-time {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.06rem 0.42rem;
+    border-radius: 0.35rem;
+    background: rgba(148, 163, 184, 0.08);
+    font-size: 0.78rem;
+    line-height: 1.45;
+    text-align: left;
+  }
+  .results tbody td.col-dur::before,
+  .results tbody td.col-ext::before,
+  .results tbody td.col-size::before,
+  .results tbody td.col-src::before,
+  .results tbody td.col-idx::before,
+  .results tbody td.col-lyric::before,
+  .results tbody td.col-time::before {
+    font-size: 0.72rem;
+  }
+  .results tbody td .tag {
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-size: inherit;
+  }
+  .results .col-chk,
+  .results .col-idx,
+  .results .col-dur,
+  .results .col-ext,
+  .results .col-size,
+  .results .col-src,
+  .results .col-lyric,
+  .results .col-time,
+  .results .col-act {
+    width: auto;
+  }
+  .results tbody td.col-act {
+    display: flex;
+    flex: 1 0 100%;
+    justify-content: flex-start;
+    gap: 0.5rem;
+    margin-top: 0.2rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.08);
+  }
+  .results tbody td.col-act::before { content: none; }
+  .act-btn {
+    flex: 1 1 0;
+    width: auto;
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    gap: 0.3rem;
+    padding: 0 0.5rem;
+    background: rgba(148, 163, 184, 0.07);
+    border: 1px solid var(--border);
+  }
+  .act-btn svg {
+    width: 1.05rem;
+    height: 1.05rem;
+  }
+  .act-label { display: inline; font-size: 0.84rem; }
+  .more-btn { display: inline-flex; }
+
+  .local-table tbody td.col-name { order: 1; }
+  .local-table tbody td.col-artist { order: 2; }
+  .local-table tbody td.col-idx,
+  .local-table tbody td.col-ext,
+  .local-table tbody td.col-size,
+  .local-table tbody td.col-lyric,
+  .local-table tbody td.col-time { order: 3; }
+  .local-table tbody td.col-act { order: 4; }
+
+  .results tbody tr.empty-row {
+    padding: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+  }
+  .results tbody tr.empty-row td.empty {
+    display: block;
+    width: 100%;
+    padding: 2.5rem 1rem !important;
+    text-align: center;
+    white-space: normal;
+  }
+  .local-pager {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+  .local-pager .btn {
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+    font-size: 0.9rem;
+  }
+  .pager-info { text-align: center; }
+  .status-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    padding: 0.15rem 0.15rem 0;
+  }
+  .status-text {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .search-live { flex-wrap: wrap; }
+  .ctx-menu {
+    left: 0.65rem !important;
+    right: 0.65rem !important;
+    top: auto !important;
+    bottom: calc(env(safe-area-inset-bottom) + 0.65rem) !important;
+    width: auto;
+    min-width: 0;
+    max-height: 60dvh;
+    overflow: auto;
+    padding: 0.4rem;
+  }
+  .ctx-item {
+    min-height: 2.75rem;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.95rem;
+  }
 }
 </style>

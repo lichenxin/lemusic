@@ -228,4 +228,55 @@ async function renameNow() {
 }
 .hint { font-size: 0.78rem; white-space: nowrap; }
 select { min-width: 9rem; padding: 0.4rem 0.62rem; font-size: 0.88rem; }
+
+@media (max-width: 768px) {
+  .settings-panel {
+    width: 100%;
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 1rem);
+  }
+  .form { gap: 0.15rem; }
+  .section-title { padding: 0.75rem 0 0.25rem; }
+  .row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+    min-height: 0;
+    padding: 0.6rem 0.1rem;
+  }
+  .row-label { flex-shrink: 1; }
+  .inline {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    width: 100%;
+    gap: 0.45rem;
+  }
+  .inline input:not([type='range']):not([type='checkbox']) {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    padding: 0.55rem 0.65rem;
+    font-size: 1rem;
+  }
+  .num-input { width: 100%; }
+  .inline input[type='range'] {
+    flex: none;
+    width: 100%;
+    height: 2.2rem;
+  }
+  .val {
+    align-self: flex-end;
+    width: 3.6rem;
+  }
+  .inline .btn { width: 100%; }
+  .hint { white-space: normal; }
+  select {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0.55rem 0.65rem;
+    font-size: 1rem;
+  }
+  .row > input[type='checkbox'] { align-self: flex-start; }
+}
 </style>

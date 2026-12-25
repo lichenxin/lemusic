@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   SkipBack,
   SkipForward,
@@ -24,6 +24,27 @@ import {
   playerSetMuted,
   fmtTime,
 } from '../state'
+
+const barRef = ref<HTMLElement | null>(null)
+let resizeObserver: ResizeObserver | undefined
+
+onMounted(() => {
+  if (!barRef.value) return
+  const updateHeight = () => {
+    const h = barRef.value?.getBoundingClientRect().height ?? 0
+    if (h > 0) document.documentElement.style.setProperty('--player-bar-h', `${Math.round(h)}px`)
+  }
+  updateHeight()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(updateHeight)
+    resizeObserver.observe(barRef.value)
+  }
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = undefined
+})
 
 const dragging = ref(false)
 const dragVal = ref(0)
@@ -88,7 +109,7 @@ const displayTime = computed(() => {
 </script>
 
 <template>
-  <footer class="player-bar">
+  <footer ref="barRef" class="player-bar">
     <div class="left">
       <div class="cover" :class="{ playing: state.player.playing }">
         <Music2 :size="22" :stroke-width="1.8" />
@@ -273,4 +294,103 @@ const displayTime = computed(() => {
 .vol-text { font-size: 0.8rem; color: var(--text-dim); width: 1.9rem; text-align: right; font-variant-numeric: tabular-nums; }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 768px) {
+  .player-bar {
+    position: fixed;
+    left: calc(env(safe-area-inset-left) + 0.6rem);
+    right: calc(env(safe-area-inset-right) + 0.6rem);
+    bottom: calc(env(safe-area-inset-bottom) + 0.6rem);
+    z-index: 30;
+    flex-shrink: 0;
+    margin: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'left right'
+      'center center';
+    align-items: center;
+    gap: 0.4rem 0.5rem;
+    min-height: 0;
+    padding: 0.55rem 0.75rem;
+    background: linear-gradient(180deg, rgba(28, 32, 47, 0.92), rgba(16, 19, 28, 0.96));
+    border-top: none;
+    border: 1px solid var(--border-strong);
+    border-radius: 1rem;
+    backdrop-filter: blur(1rem);
+    -webkit-backdrop-filter: blur(1rem);
+    box-shadow:
+      0 0.8rem 2rem rgba(0, 0, 0, 0.5),
+      0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  }
+  .left {
+    grid-area: left;
+    width: auto;
+    min-width: 0;
+    gap: 0.55rem;
+  }
+  .cover {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.6rem;
+  }
+  .meta { flex: 1; }
+  .name { font-size: 0.95rem; }
+  .sub { font-size: 0.76rem; }
+  .center {
+    grid-area: center;
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    gap: 0.2rem;
+  }
+  .controls { gap: 0.6rem; }
+  .ctrl-btn {
+    width: 2.6rem;
+    height: 2.6rem;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .play-btn {
+    width: 3.05rem;
+    height: 3.05rem;
+    min-width: 48px;
+    min-height: 48px;
+    margin: 0 0.1rem;
+    box-shadow:
+      0 0 0 0.25rem rgba(124, 140, 255, 0.15),
+      0 0.4rem 1.2rem var(--accent-glow);
+  }
+  .progress-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .time {
+    min-width: 5.8rem;
+    text-align: left;
+    font-size: 0.74rem;
+  }
+  .range {
+    flex: 1;
+    height: 1.8rem;
+    min-width: 0;
+  }
+  .range::-webkit-slider-thumb {
+    width: 1.05rem;
+    height: 1.05rem;
+    margin-top: -0.36rem;
+  }
+  .progress {
+    width: auto;
+    min-width: 0;
+  }
+  .right {
+    grid-area: right;
+    width: auto;
+    justify-content: flex-end;
+    gap: 0.15rem;
+  }
+  .volume, .vol-text { display: none; }
+}
 </style>

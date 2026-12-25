@@ -162,11 +162,11 @@ watch(
             </thead>
             <tbody>
               <tr v-for="(r, i) in history" :key="i">
-                <td class="cell-strong" :title="r[0]">{{ r[0] }}</td>
-                <td><span class="tag">{{ r[1] || '-' }}</span></td>
-                <td class="faint">{{ r[2] }}</td>
-                <td :class="{ 'ok': r[3] === '完成', 'err': r[3]?.startsWith('失败') }">{{ r[3] }}</td>
-                <td class="faint num">{{ r[5] ? stamp(Number(r[5])) : '' }}</td>
+                <td class="cell-strong" data-label="歌曲" :title="r[0]">{{ r[0] }}</td>
+                <td data-label="格式"><span class="tag">{{ r[1] || '-' }}</span></td>
+                <td class="faint" data-label="大小">{{ r[2] }}</td>
+                <td data-label="状态" :class="{ 'ok': r[3] === '完成', 'err': r[3]?.startsWith('失败') }">{{ r[3] }}</td>
+                <td class="faint num" data-label="时间">{{ r[5] ? stamp(Number(r[5])) : '' }}</td>
                 <td class="row-actions">
                   <button v-if="r[4]" class="icon-btn sm-btn" title="在文件夹中显示" @click="reveal(r[4])">
                     <FolderSearch :size="14" />
@@ -203,12 +203,12 @@ watch(
             </thead>
             <tbody>
               <tr v-for="(f, i) in state.localFiles" :key="f.path">
-                <td class="cell-strong" :title="f.path">{{ f.name }}</td>
-                <td class="faint num">{{ sizeText(f.size) }}</td>
-                <td>
+                <td class="cell-strong" data-label="文件" :title="f.path">{{ f.name }}</td>
+                <td class="faint num" data-label="大小">{{ sizeText(f.size) }}</td>
+                <td data-label="歌词">
                   <span class="tag" :class="f.hasLyric ? 'tag-ok' : ''">{{ f.hasLyric ? '有' : '-' }}</span>
                 </td>
-                <td class="faint num">{{ stamp(f.modTime) }}</td>
+                <td class="faint num" data-label="修改时间">{{ stamp(f.modTime) }}</td>
                 <td class="row-actions">
                   <button
                     v-if="f.playable"
@@ -401,4 +401,114 @@ watch(
   text-transform: uppercase;
 }
 .tag.tag-ok { background: var(--ok-soft); border-color: rgba(79, 209, 165, 0.3); color: var(--ok); }
+
+@media (max-width: 768px) {
+  .dl-panel {
+    width: 100%;
+    height: auto;
+  }
+  .tabs {
+    order: 3;
+    flex: 1 0 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .tab {
+    justify-content: center;
+    min-height: 2.5rem;
+    padding: 0.45rem 0.25rem;
+    font-size: 0.84rem;
+  }
+  .empty { padding: 2.5rem 1rem; }
+  .task-top {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.45rem 0.5rem;
+  }
+  .task-idx { grid-column: 1; grid-row: 1; }
+  .task-name {
+    grid-column: 2;
+    grid-row: 1;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    word-break: break-word;
+  }
+  .task-status {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+  .task-top .btn {
+    grid-column: span 1;
+    width: 100%;
+  }
+  .hist-actions { justify-content: stretch; }
+  .hist-actions .btn { width: 100%; }
+
+  .data-table,
+  .data-table tbody,
+  .data-table tr,
+  .data-table td {
+    display: block;
+    width: auto;
+  }
+  .data-table {
+    border-collapse: separate;
+    font-size: 0.92rem;
+  }
+  .data-table thead { display: none; }
+  .data-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+    margin-bottom: 0.6rem;
+    padding: 0.6rem 0.75rem;
+    background: linear-gradient(180deg, rgba(24, 28, 42, 0.86), rgba(17, 20, 30, 0.86));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .data-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    max-width: none;
+    padding: 0.14rem 0;
+    border: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    text-align: right;
+    word-break: break-word;
+  }
+  .data-table td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    color: var(--text-faint);
+    font-size: 0.8rem;
+    font-weight: 400;
+    text-align: left;
+  }
+  .data-table td.row-actions {
+    justify-content: flex-start;
+    gap: 0.55rem;
+    margin-top: 0.2rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.08);
+  }
+  .data-table td.row-actions::before { content: none; }
+  .sm-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: var(--radius-sm);
+  }
+  .sm-btn svg {
+    width: 1.15rem;
+    height: 1.15rem;
+  }
+  .right-col { width: auto; }
+}
 </style>

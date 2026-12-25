@@ -95,4 +95,9 @@ import { state } from '../state'
   padding-top: 0.85rem;
   border-top: 1px solid var(--border);
 }
+
+@media (max-width: 768px) {
+  .about-panel { width: 100%; }
+  .about-body { padding: 1.4rem 1rem 1.2rem; }
+}
 </style>
