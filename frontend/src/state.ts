@@ -3,6 +3,7 @@ import { Events } from '@wailsio/runtime'
 import { Service } from '../bindings/github.com/lichenxin/lemusic/internal/app'
 import type {
   SearchProgress,
+  SearchSourceResult,
   SearchDone,
   DownloadEvent,
   DownloadDone,
@@ -59,12 +60,12 @@ export const state = reactive({
   sources: [] as SourceInfo[],
   keyword: '',
   rows: [] as SongRow[],
+  rowKeys: [] as string[],
   selected: [] as number[],
   filter: '',
   searching: false,
   searchMsgs: [] as string[],
   hits: 0,
-  hidden: 0,
   durationMs: 0,
   status: '',
   downloads: [] as DownloadTask[],
@@ -88,6 +89,35 @@ export const state = reactive({
   toast: '',
   confirm: null as { text: string; onOk: () => void } | null,
 })
+
+type SearchPart = { index: number; source: string; rows: SongRow[] }
+
+let searchParts: SearchPart[] = []
+let autoSelectAll = true
+
+function rebuildSearchRows() {
+  const prevSelectedKeys = new Set<string>()
+  for (const idx of state.selected) {
+    const key = state.rowKeys[idx]
+    if (key != null) prevSelectedKeys.add(key)
+  }
+  const rows: SongRow[] = []
+  const keys: string[] = []
+  for (const part of searchParts) {
+    part.rows.forEach((row, j) => {
+      rows.push(row)
+      keys.push(`${part.index}:${j}`)
+    })
+  }
+  const selected: number[] = []
+  for (let i = 0; i < keys.length; i++) {
+    if (autoSelectAll || prevSelectedKeys.has(keys[i])) selected.push(i)
+  }
+  state.rows = rows
+  state.rowKeys = keys
+  state.selected = selected
+  state.hits = rows.length
+}
 
 export function askConfirm(text: string, onOk: () => void) {
   state.confirm = { text, onOk }
@@ -118,10 +148,13 @@ export function outDir(): string {
 }
 
 export function activeSourceIds(): string[] {
+  const enabled = state.sources.filter((s) => s.enabled)
+  const enabledSet = new Set(enabled.map((s) => s.id))
   if (state.settings?.sourcesSet) {
-    return [...(state.settings.sources ?? [])]
+    const saved = (state.settings.sources ?? []).filter((id) => enabledSet.has(id))
+    if (saved.length > 0) return saved
   }
-  return state.sources.filter((s) => s.enabled).map((s) => s.id)
+  return enabled.map((s) => s.id)
 }
 
 export async function initState() {
@@ -133,18 +166,33 @@ export async function initState() {
       state.searchMsgs.push(`${d.source} 失败：${d.message ?? ''}`)
     }
   })
+  Events.On('search:source', (ev: { data: SearchSourceResult }) => {
+    const d = ev.data
+    if (d.index == null || d.index < 0) return
+    const existing = searchParts.find((p) => p.index === d.index)
+    if (existing) {
+      existing.source = d.source
+      existing.rows = d.rows ?? []
+    } else {
+      searchParts.push({ index: d.index, source: d.source, rows: d.rows ?? [] })
+    }
+    rebuildSearchRows()
+  })
   Events.On('search:done', (ev: { data: SearchDone }) => {
     state.searching = false
     if (ev.data.cancelled) {
       setStatus('搜索已取消')
       return
     }
-    state.rows = ev.data.rows ?? []
-    state.selected = state.rows.map((_, i) => i)
-    state.hits = ev.data.hits ?? 0
-    state.hidden = ev.data.hidden ?? 0
+    const rows = ev.data.rows ?? []
+    if (rows.length !== state.rows.length) {
+      state.rows = rows
+      state.rowKeys = rows.map((_, i) => `final:${i}`)
+      state.selected = autoSelectAll ? rows.map((_, i) => i) : []
+    }
+    state.hits = ev.data.hits ?? state.rows.length
     state.durationMs = ev.data.durationMs ?? 0
-    setStatus(`搜索完成：命中 ${state.hits} 首${state.hidden ? `，隐藏 ${state.hidden} 首` : ''}（${state.durationMs} ms）`)
+    setStatus(`搜索完成：命中 ${state.hits} 首（${state.durationMs} ms）`)
   })
   Events.On('download:event', (ev: { data: DownloadEvent }) => {
     const d = ev.data
@@ -225,12 +273,16 @@ export async function doSearch() {
   if (!q || state.searching) return
   state.viewMode = 'search'
   state.searching = true
+  searchParts = []
+  autoSelectAll = true
+  state.rows = []
+  state.rowKeys = []
+  state.selected = []
   state.searchMsgs = []
   state.hits = 0
-  state.hidden = 0
   state.durationMs = 0
   try {
-    await Service.StartSearch(q, activeSourceIds(), state.settings?.limit ?? 50)
+    await Service.StartSearch(q, activeSourceIds(), state.settings?.limit ?? 20)
     setStatus('搜索中…')
   } catch (e) {
     state.searching = false
@@ -262,14 +314,17 @@ export function toggleSelect(idx: number) {
   const pos = state.selected.indexOf(idx)
   if (pos >= 0) state.selected.splice(pos, 1)
   else state.selected.push(idx)
+  autoSelectAll = state.rows.length > 0 && state.selected.length === state.rows.length
 }
 
 export function selectAll() {
   state.selected = state.rows.map((_, i) => i)
+  autoSelectAll = true
 }
 
 export function selectNone() {
   state.selected = []
+  autoSelectAll = false
 }
 
 export function selectedRows(): SongRow[] {

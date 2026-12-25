@@ -52,6 +52,7 @@ func configVersion() string {
 
 func main() {
 	application.RegisterEvent[app.SearchProgress]("search:progress")
+	application.RegisterEvent[app.SearchSourceResult]("search:source")
 	application.RegisterEvent[app.SearchDone]("search:done")
 	application.RegisterEvent[app.DownloadEvent]("download:event")
 	application.RegisterEvent[app.DownloadDone]("download:done")

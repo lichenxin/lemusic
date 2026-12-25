@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -102,10 +103,7 @@ func RemoteLen(ctx context.Context, url string) int {
 	return n
 }
 
-func payload(ctx context.Context, link string, size int) Result {
-	if size <= 0 {
-		size = RemoteLen(ctx, link)
-	}
+func resultFromLink(link string, size int) Result {
 	return Result{
 		URL:  link,
 		Ext:  urlutil.ExtFromURL(link),
@@ -232,19 +230,161 @@ func ParseHaitangw(body string) string {
 	return link
 }
 
-var neteaseNoFlac atomic.Bool
+var neteaseQuotaUntil atomic.Int64
+
+const (
+	resolveSuccessTTL    = 10 * time.Minute
+	resolveFailTTL       = 8 * time.Second
+	qqQualityTimeout     = 3500 * time.Millisecond
+	qqResolveBudget      = 8 * time.Second
+	kugouResolveBgt      = 6 * time.Second
+	remoteLenTimeout     = 3 * time.Second
+	vkeysConcurrency     = 2
+	neteaseQuotaCooldown = 5 * time.Minute
+)
+
+type resolveCacheEntry struct {
+	res     Result
+	ok      bool
+	expires time.Time
+}
+
+type resolveInflight struct {
+	done chan struct{}
+	res  Result
+	ok   bool
+}
+
+var (
+	resolveCacheMu   sync.Mutex
+	resolveCacheMap  = map[string]resolveCacheEntry{}
+	resolveInflightM = map[string]*resolveInflight{}
+	vkeysSem         = make(chan struct{}, vkeysConcurrency)
+	fetchText        = getText
+	probeLen         = RemoteLen
+)
 
 func getText(ctx context.Context, url string) (string, int, error) {
 	return httpx.GetText(ctx, url, map[string]string{"User-Agent": ua})
 }
 
+func acquireSem(ctx context.Context, sem chan struct{}) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func releaseSem(sem chan struct{}) {
+	<-sem
+}
+
+// ClearCache drops the cached direct-link result for one source/song pair.
+func ClearCache(src, songID string) {
+	resolveCacheMu.Lock()
+	delete(resolveCacheMap, src+"\x00"+songID)
+	resolveCacheMu.Unlock()
+}
+
+func clearResolveCache() {
+	resolveCacheMu.Lock()
+	resolveCacheMap = map[string]resolveCacheEntry{}
+	resolveInflightM = map[string]*resolveInflight{}
+	resolveCacheMu.Unlock()
+}
+
+// ResolveURL returns a playable URL and its extension without performing a
+// size-probing request. Results are cached and concurrent calls for the same
+// key share one lookup.
+func ResolveURL(ctx context.Context, src, songID string) (Result, bool) {
+	if songID == "" {
+		return Result{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := src + "\x00" + songID
+	now := time.Now()
+	resolveCacheMu.Lock()
+	if e, ok := resolveCacheMap[key]; ok && now.Before(e.expires) {
+		resolveCacheMu.Unlock()
+		if e.ok {
+			return e.res, true
+		}
+		return Result{}, false
+	}
+	if c, ok := resolveInflightM[key]; ok {
+		resolveCacheMu.Unlock()
+		select {
+		case <-c.done:
+			return c.res, c.ok
+		case <-ctx.Done():
+			return Result{}, false
+		}
+	}
+	c := &resolveInflight{done: make(chan struct{})}
+	resolveInflightM[key] = c
+	resolveCacheMu.Unlock()
+
+	res, ok := resolveURLUncached(ctx, src, songID)
+	resolveCacheMu.Lock()
+	c.res, c.ok = res, ok
+	if ok || ctx.Err() == nil {
+		ttl := resolveSuccessTTL
+		if !ok {
+			ttl = resolveFailTTL
+		}
+		resolveCacheMap[key] = resolveCacheEntry{res: res, ok: ok, expires: time.Now().Add(ttl)}
+	}
+	delete(resolveInflightM, key)
+	close(c.done)
+	resolveCacheMu.Unlock()
+	return res, ok
+}
+
+// Resolve resolves a direct link and, when the provider did not supply a size,
+// probes the audio URL for its length. The probe is capped with a short timeout.
+func Resolve(ctx context.Context, src, songID string) (Result, bool) {
+	res, ok := ResolveURL(ctx, src, songID)
+	if !ok {
+		return Result{}, false
+	}
+	if res.Size <= 0 {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		rctx := ctx
+		cancel := func() {}
+		if dl, has := ctx.Deadline(); !has || time.Until(dl) > remoteLenTimeout {
+			rctx, cancel = context.WithTimeout(ctx, remoteLenTimeout)
+		}
+		res.Size = probeLen(rctx, res.URL)
+		cancel()
+	}
+	return res, true
+}
+
+func resolveURLUncached(ctx context.Context, src, songID string) (Result, bool) {
+	switch src {
+	case "netease":
+		return NeteaseURL(ctx, songID)
+	case "qq":
+		return QQURL(ctx, songID)
+	case "kugou":
+		return KugouURL(ctx, songID)
+	}
+	return Result{}, false
+}
+
 func NeteaseURL(ctx context.Context, songID string) (Result, bool) {
 	for _, lv := range NETEASE_LEVELS {
-		if neteaseNoFlac.Load() {
+		if time.Now().UnixNano() < neteaseQuotaUntil.Load() {
 			break
 		}
 		api := QinglvaiURL(songID, lv)
-		body, status, err := getText(ctx, api)
+		body, status, err := fetchText(ctx, api)
 		if err != nil || !httpx.OK(status) {
 			continue
 		}
@@ -253,65 +393,58 @@ func NeteaseURL(ctx context.Context, songID string) (Result, bool) {
 			continue
 		}
 		if p[2] == "42903" {
-			neteaseNoFlac.Store(true)
+			neteaseQuotaUntil.Store(time.Now().Add(neteaseQuotaCooldown).UnixNano())
 			break
 		}
 		if p[2] != "0" {
 			continue
 		}
 		size, _ := strconv.Atoi(p[1])
-		return payload(ctx, p[0], size), true
+		return resultFromLink(p[0], size), true
 	}
-	body, status, err := getText(ctx, HaitangwWYURL(songID, "jymaster"))
+	body, status, err := fetchText(ctx, HaitangwWYURL(songID, "jymaster"))
 	if err == nil && httpx.OK(status) {
 		link := ParseHaitangw(body)
 		if link != "" {
-			return payload(ctx, link, 0), true
+			return resultFromLink(link, 0), true
 		}
 	}
 	return Result{}, false
 }
 
 func QQURL(ctx context.Context, mid string) (Result, bool) {
+	ctx, cancel := context.WithTimeout(ctx, qqResolveBudget)
+	defer cancel()
 	for _, q := range QQ_QUALITIES {
+		if ctx.Err() != nil {
+			break
+		}
 		api := VkeysURL(mid, q)
-		body, status, err := getText(ctx, api)
+		if !acquireSem(ctx, vkeysSem) {
+			break
+		}
+		rctx, rcancel := context.WithTimeout(ctx, qqQualityTimeout)
+		body, status, err := fetchText(rctx, api)
+		rcancel()
+		releaseSem(vkeysSem)
 		if err != nil || !httpx.OK(status) {
 			continue
 		}
-		link := ParseVkeys(body)
-		if link != "" {
-			return payload(ctx, link, 0), true
+		if link := ParseVkeys(body); link != "" {
+			return resultFromLink(link, 0), true
 		}
-	}
-	link2 := redirectTarget(ctx, BakaMetingURL("tencent", mid, "999000"))
-	if link2 != "" {
-		return payload(ctx, link2, 0), true
 	}
 	return Result{}, false
 }
 
 func KugouURL(ctx context.Context, hash string) (Result, bool) {
+	ctx, cancel := context.WithTimeout(ctx, kugouResolveBgt)
+	defer cancel()
 	for _, br := range KUGOU_BRS {
 		link := redirectTarget(ctx, BakaMetingURL("kugou", hash, br))
 		if link != "" {
-			return payload(ctx, link, 0), true
+			return resultFromLink(link, 0), true
 		}
-	}
-	return Result{}, false
-}
-
-func Resolve(ctx context.Context, src, songID string) (Result, bool) {
-	if songID == "" {
-		return Result{}, false
-	}
-	switch src {
-	case "netease":
-		return NeteaseURL(ctx, songID)
-	case "qq":
-		return QQURL(ctx, songID)
-	case "kugou":
-		return KugouURL(ctx, songID)
 	}
 	return Result{}, false
 }

@@ -269,6 +269,16 @@ func TestMergeWeb(t *testing.T) {
 	if rows5[0].ID != "ab41143d00432376ac8a90ea3dd6a500" {
 		t.Errorf("empty map should leave row unchanged: %#v", rows5[0])
 	}
+
+	mp3Row := model.SongRow{
+		ID: "H128", Name: "x", Artist: "y", Album: "z",
+		Duration: "100", Ext: "mp3", SizeText: "5.00 MB", Bytes: 5242880, Src: "kugou",
+	}
+	rows6 := []model.SongRow{mp3Row}
+	MergeWeb(rows6, map[string][]string{"H128": {"RES320", "6000000", "320"}})
+	if rows6[0].ID != "RES320" || rows6[0].Ext != "mp3" || rows6[0].Bytes != 6000000 {
+		t.Errorf("low-bitrate res should be labeled mp3: %#v", rows6[0])
+	}
 }
 
 func TestParseSearchRows(t *testing.T) {

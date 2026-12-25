@@ -14,11 +14,12 @@ const (
 
 	LimitMin = 5
 	LimitMax = 50
-	LimitDef = 50
+	LimitDef = 20
 
 	// settingsVersion is bumped when a field's default/migration semantics change.
 	// v2: default per-source limit changed from 20 to 50.
-	settingsVersion = 2
+	// v3: default per-source limit changed back to 20.
+	settingsVersion = 3
 
 	VolumeMin = 0
 	VolumeMax = 100
@@ -212,9 +213,9 @@ func LoadSettings() Settings {
 	if v, ok := rawBool(m, "localrecursive"); ok {
 		s.LocalRecursive = v
 	}
-	// v1 -> v2 migration: the old default limit of 20 becomes 50. Values other
-	// than 20 (and v2 files that deliberately use 20) are left untouched.
-	if fileVersion < 2 && s.Limit == 20 {
+	// v2 -> v3 migration: the old default limit of 50 becomes 20. Explicit
+	// non-default values and v3 files are left untouched.
+	if fileVersion < 3 && s.Limit == 50 {
 		s.Limit = LimitDef
 	}
 	return s

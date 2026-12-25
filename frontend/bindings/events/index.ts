@@ -48,3 +48,8 @@ export const SearchDone = "search:done";
  */
 export const SearchProgress = "search:progress";
 
+/**
+ * Name of the custom event "search:source".
+ */
+export const SearchSource = "search:source";
+

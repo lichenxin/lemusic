@@ -12,6 +12,7 @@ import (
 	"github.com/lichenxin/lemusic/internal/source/kuwo"
 	"github.com/lichenxin/lemusic/internal/source/netease"
 	"github.com/lichenxin/lemusic/internal/source/qq"
+	"github.com/lichenxin/lemusic/internal/source/thirdparty"
 	"github.com/lichenxin/lemusic/internal/source/yinyueku"
 )
 
@@ -27,6 +28,14 @@ const DefaultWorkers = 4
 // ProbeThreads is the default number of parallel probe workers.
 const ProbeThreads = 12
 
+// ProbeMaxConcurrent bounds total concurrent third-party probe calls across all
+// sources in one search.
+const ProbeMaxConcurrent = 8
+
+// SourceSearchTimeout is the default per-source budget covering both official
+// search and third-party probing.
+const SourceSearchTimeout = 15 * time.Second
+
 // SourceInfo describes one registered music source.
 type SourceInfo struct {
 	ID      string `json:"id"`
@@ -41,7 +50,7 @@ func Sources() []SourceInfo {
 		{ID: "kuwo", Name: "酷我", Enabled: true, Desc: "官方 mobi.s 取链（DES 加密）+ 第三方兜底"},
 		{ID: "netease", Name: "网易云", Enabled: true, Desc: "weapi（AES×2 + RSA）；未登录只有 320k mp3，付费曲无直链"},
 		{ID: "kugou", Name: "酷狗", Enabled: true, Desc: "移动端搜索 + CDN 取链（免签名）；免费曲能给 flac，付费曲无直链"},
-		{ID: "qq", Name: "QQ音乐", Enabled: true, Desc: "官方 musicu.fcg（需设备指纹 QIMEI36）；免费曲能给 flac，付费曲无直链"},
+		{ID: "qq", Name: "QQ音乐", Enabled: true, Desc: "H5 desktop 搜索（免 QIMEI）+ 官方 vkey / 第三方直链兜底"},
 		{ID: "migu", Name: "咪咕", Enabled: false, Desc: "待移植"},
 		{ID: "yinyueku", Name: "音乐库", Enabled: true, Desc: "聚合站 api.php（免登录免签名）；代价：列表体积要逐首取直链探出来"},
 	}
@@ -173,7 +182,24 @@ func DirectURL(ctx context.Context, src, songID string) (link string) {
 			return v
 		}
 	}
+	switch src {
+	case "netease", "kugou", "qq":
+		if res, ok := thirdparty.ResolveURL(ctx, src, thirdPartyKey(src, songID)); ok && res.URL != "" {
+			return res.URL
+		}
+	}
 	return ""
+}
+
+func thirdPartyKey(src, songID string) string {
+	if src == "qq" {
+		return qq.SongMidOf(songID)
+	}
+	return songID
+}
+
+func clearDirectURLCache(src, songID string) {
+	thirdparty.ClearCache(src, thirdPartyKey(src, songID))
 }
 
 // SearchSource runs phase A (one source's official search) and emits
@@ -228,6 +254,10 @@ func SearchSource(ctx context.Context, src, keyword string, limit int, onEvent E
 // to maxThreads workers and an optional total time budget. Rows that already
 // have size are skipped; kuwo rows have no third-party probe path.
 func ProbeRows(ctx context.Context, rows []model.SongRow, budget time.Duration, maxThreads int) []model.SongRow {
+	return probeRowsLimited(ctx, rows, budget, maxThreads, nil)
+}
+
+func probeRowsLimited(ctx context.Context, rows []model.SongRow, budget time.Duration, maxThreads int, limiter chan struct{}) []model.SongRow {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -262,7 +292,7 @@ func ProbeRows(ctx context.Context, rows []model.SongRow, budget time.Duration, 
 				if i >= len(rows) {
 					return
 				}
-				probeRowAt(ctx, rows, i)
+				probeRowAt(ctx, rows, i, limiter)
 			}
 		}()
 	}
@@ -272,7 +302,7 @@ func ProbeRows(ctx context.Context, rows []model.SongRow, budget time.Duration, 
 	return rows
 }
 
-func probeRowAt(ctx context.Context, rows []model.SongRow, i int) {
+func probeRowAt(ctx context.Context, rows []model.SongRow, i int, limiter chan struct{}) {
 	if HasSize(rows[i]) {
 		return
 	}
@@ -281,6 +311,14 @@ func probeRowAt(ctx context.Context, rows []model.SongRow, i int) {
 	case "netease", "qq", "kugou", "yinyueku":
 	default:
 		return
+	}
+	if limiter != nil {
+		select {
+		case limiter <- struct{}{}:
+			defer func() { <-limiter }()
+		case <-ctx.Done():
+			return
+		}
 	}
 	rctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -318,31 +356,78 @@ func SliceRows(rows []model.SongRow, k int) [][]model.SongRow {
 	return parts
 }
 
+var searchSourceFn = SearchSource
+
 // SearchEntry runs the two-phase search serially: each source's official
-// search, then probing with a 15s budget, then the downloadable filter.
+// search, then probing with a 15s budget, then the preview filter. Results are
+// kept in the requested source order.
 func SearchEntry(ctx context.Context, srcIDs []string, keyword string, limit int, onEvent EventFunc) []model.SongRow {
+	return SearchEntryStream(ctx, srcIDs, keyword, limit, SourceSearchTimeout, ProbeThreads, onEvent, nil)
+}
+
+// SearchEntryStream processes each source independently. Every source has its
+// own timeout covering both search and probing; onSource is called as soon as a
+// source finishes or times out. The returned rows are ordered by srcIDs.
+func SearchEntryStream(
+	ctx context.Context,
+	srcIDs []string,
+	keyword string,
+	limit int,
+	sourceTimeout time.Duration,
+	probeThreads int,
+	onEvent EventFunc,
+	onSource func(index int, src string, rows []model.SongRow, hits, hidden int, timedOut bool, dur time.Duration),
+) []model.SongRow {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if len(srcIDs) == 0 {
 		return []model.SongRow{}
 	}
-	var mu sync.Mutex
-	rows := []model.SongRow{}
+	if sourceTimeout <= 0 {
+		sourceTimeout = SourceSearchTimeout
+	}
+	if probeThreads < 1 {
+		probeThreads = 4
+	}
+	if len(srcIDs) > 1 && probeThreads > 4 {
+		probeThreads = 4
+	}
+	parts := make([][]model.SongRow, len(srcIDs))
+	limiter := make(chan struct{}, ProbeMaxConcurrent)
 	var wg sync.WaitGroup
-	for _, src := range srcIDs {
+	for i, src := range srcIDs {
 		wg.Add(1)
-		go func(src string) {
+		go func(i int, src string) {
 			defer wg.Done()
-			one := SearchSource(ctx, src, keyword, limit, onEvent)
-			mu.Lock()
-			rows = append(rows, one...)
-			mu.Unlock()
-		}(src)
+			started := time.Now()
+			sctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+			defer cancel()
+			raw := searchSourceFn(sctx, src, keyword, limit, onEvent)
+			hits := len(raw)
+			if len(raw) > 0 {
+				raw = probeRowsLimited(sctx, raw, sourceTimeout, probeThreads, limiter)
+			}
+			shown := KeepDownloadable(raw)
+			if shown == nil {
+				shown = []model.SongRow{}
+			}
+			parts[i] = shown
+			if onSource != nil {
+				onSource(i, src, shown, hits, hits-len(shown), sctx.Err() == context.DeadlineExceeded, time.Since(started))
+			}
+		}(i, src)
 	}
 	wg.Wait()
-	rows = ProbeRows(ctx, rows, 15*time.Second, ProbeThreads)
-	return KeepDownloadable(rows)
+	return mergeOrdered(parts)
+}
+
+func mergeOrdered(parts [][]model.SongRow) []model.SongRow {
+	rows := []model.SongRow{}
+	for _, one := range parts {
+		rows = append(rows, one...)
+	}
+	return rows
 }
 
 // TrialClip reports whether a row's declared duration and byte size indicate
@@ -361,7 +446,8 @@ func TrialClip(row model.SongRow) bool {
 	return b < d*minbps
 }
 
-// KeepDownloadable keeps only rows that have a usable size and are not trial clips.
+// KeepDownloadable keeps rows that have a usable size and are not trial clips.
+// Rows without size information are hidden since they cannot be played reliably.
 func KeepDownloadable(rows []model.SongRow) []model.SongRow {
 	out := []model.SongRow{}
 	for _, r := range rows {

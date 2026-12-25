@@ -3,7 +3,10 @@ package thirdparty
 import (
 	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lichenxin/lemusic/internal/urlutil"
 )
@@ -188,6 +191,74 @@ func TestTotalFromRange(t *testing.T) {
 		if got := TotalFromRange(c.cr); got != c.want {
 			t.Errorf("TotalFromRange(%q) = %d, want %d", c.cr, got, c.want)
 		}
+	}
+}
+
+func TestResolveURLCacheSingleflightAndLazySize(t *testing.T) {
+	origFetch, origProbe := fetchText, probeLen
+	defer func() {
+		fetchText, probeLen = origFetch, origProbe
+		clearResolveCache()
+	}()
+	clearResolveCache()
+
+	var fetches int32
+	fetchText = func(ctx context.Context, url string) (string, int, error) {
+		atomic.AddInt32(&fetches, 1)
+		time.Sleep(30 * time.Millisecond)
+		return `{"code":0,"data":{"url":"http://x/a.flac"}}`, 200, nil
+	}
+	var probes int32
+	probeLen = func(ctx context.Context, u string) int {
+		atomic.AddInt32(&probes, 1)
+		return 1234
+	}
+
+	res, ok := ResolveURL(context.Background(), "qq", "mid1")
+	if !ok || res.URL != "http://x/a.flac" || res.Ext != "flac" || res.Size != 0 {
+		t.Fatalf("ResolveURL = (%+v, %v)", res, ok)
+	}
+	if probes != 0 {
+		t.Fatalf("ResolveURL must not probe size, probes=%d", probes)
+	}
+	if _, ok := ResolveURL(context.Background(), "qq", "mid1"); !ok {
+		t.Fatal("cached ResolveURL failed")
+	}
+	if fetches != 1 {
+		t.Fatalf("cache miss: fetches=%d, want 1", fetches)
+	}
+
+	res2, ok := Resolve(context.Background(), "qq", "mid1")
+	if !ok || res2.Size != 1234 || probes != 1 {
+		t.Fatalf("Resolve size = (%+v, %v), probes=%d", res2, ok, probes)
+	}
+	if fetches != 1 {
+		t.Fatalf("Resolve refetched URL: fetches=%d", fetches)
+	}
+
+	atomic.StoreInt32(&fetches, 0)
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, ok := ResolveURL(context.Background(), "qq", "mid2")
+			if !ok || r.URL != "http://x/a.flac" {
+				t.Errorf("singleflight ResolveURL = (%+v, %v)", r, ok)
+			}
+		}()
+	}
+	wg.Wait()
+	if fetches != 1 {
+		t.Fatalf("singleflight fetches = %d, want 1", fetches)
+	}
+
+	ClearCache("qq", "mid1")
+	if _, ok := ResolveURL(context.Background(), "qq", "mid1"); !ok {
+		t.Fatal("ResolveURL after clear failed")
+	}
+	if fetches != 2 {
+		t.Fatalf("after clear fetches = %d, want 2", fetches)
 	}
 }
 

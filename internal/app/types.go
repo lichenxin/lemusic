@@ -21,6 +21,18 @@ type SearchProgress struct {
 	Message string `json:"message,omitempty"`
 }
 
+// SearchSourceResult is emitted as soon as one search source finishes or
+// reaches its time budget.
+type SearchSourceResult struct {
+	Index      int             `json:"index"`
+	Source     string          `json:"source"`
+	Rows       []model.SongRow `json:"rows"`
+	Hits       int             `json:"hits"`
+	Hidden     int             `json:"hidden"`
+	DurationMs int             `json:"durationMs"`
+	TimedOut   bool            `json:"timedOut,omitempty"`
+}
+
 // SearchDone is emitted when a search finishes.
 type SearchDone struct {
 	Rows       []model.SongRow `json:"rows"`

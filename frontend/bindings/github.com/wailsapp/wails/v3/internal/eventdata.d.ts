@@ -20,6 +20,7 @@ declare module "@wailsio/runtime" {
             "player:state": app$0.PlayerState;
             "search:done": app$0.SearchDone;
             "search:progress": app$0.SearchProgress;
+            "search:source": app$0.SearchSourceResult;
         }
     }
 }

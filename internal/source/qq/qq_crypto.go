@@ -213,16 +213,23 @@ func parseQIMEIResponse(body string) string {
 // RegisterQIMEI registers a QQ device fingerprint and returns QIMEI36.
 // Failure returns "" so callers can fall back to FallbackQ36.
 func RegisterQIMEI(ctx context.Context) string {
+	q, _ := registerQIMEIWithAuth(ctx)
+	return q
+}
+
+// registerQIMEIWithAuth returns the q36 and whether the server explicitly
+// rejected the request authentication/signature.
+func registerQIMEIWithAuth(ctx context.Context) (string, bool) {
 	cryptKey := randString(16, randChars)
 	nonce := randString(16, randChars)
 	ts := time.Now().Unix()
 	rsah := rsaPKCS1(cryptKey)
 	if rsah == "" {
-		return ""
+		return "", false
 	}
 	rawKey, err := hex.DecodeString(rsah)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	key := base64.StdEncoding.EncodeToString(rawKey)
 	params := aesB64(payloadJSON(), cryptKey)
@@ -243,7 +250,12 @@ func RegisterQIMEI(ctx context.Context) string {
 	body := `{"app":0,"os":1,"qimeiParams":{"key":"` + key + `","params":"` + params + `","time":"` + tsStr + `","nonce":"` + nonce + `","sign":"` + sign + `","extra":` + quoteJSON(extra) + `}}`
 	respBody, status, err := httpx.DoText(ctx, nil, http.MethodPost, proxyURL, headers, body)
 	if err != nil || !httpx.OK(status) {
-		return ""
+		return "", false
 	}
-	return parseQIMEIResponse(respBody)
+	if root := decodeJSONMap(respBody); root != nil {
+		if _, hasCode := root["code"]; hasCode && getInt(root, "code", 0) != 0 {
+			return "", true
+		}
+	}
+	return parseQIMEIResponse(respBody), false
 }

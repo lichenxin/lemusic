@@ -184,14 +184,90 @@ func TestTrialClipAndKeepDownloadable(t *testing.T) {
 		trialRow("240", "mp3", 4000000),
 		trialRow("240", "mp3", 480000),
 		trialRow("180", "flac", 20000000),
-		{ID: "nosize", Name: "无", Artist: "手", Duration: "240", Ext: "mp3", SizeText: "", Bytes: 4000000},
+		{ID: "nosize", Name: "无大小无直链", Artist: "手", Duration: "240", SizeText: "", Ext: "", Bytes: 0},
+		{ID: "urlonly", Name: "无大小有直链", Artist: "手", Duration: "0", SizeText: "", Ext: "", Bytes: 0, URL: "http://x/a.mp3"},
 	}
 	kept := KeepDownloadable(rows)
 	if len(kept) != 2 {
-		t.Fatalf("KeepDownloadable len = %d, want 2", len(kept))
+		t.Fatalf("KeepDownloadable len = %d, want 2: %+v", len(kept), kept)
 	}
 	if kept[0].Bytes != 4000000 || kept[1].Bytes != 20000000 {
 		t.Fatalf("KeepDownloadable kept wrong rows: %+v", kept)
+	}
+}
+
+func TestMergeOrdered(t *testing.T) {
+	parts := [][]model.SongRow{
+		{{ID: "a1"}, {ID: "a2"}},
+		{},
+		{{ID: "c1"}},
+	}
+	got := mergeOrdered(parts)
+	if len(got) != 3 || got[0].ID != "a1" || got[1].ID != "a2" || got[2].ID != "c1" {
+		t.Fatalf("mergeOrdered = %+v", got)
+	}
+}
+
+func streamRow(name string) model.SongRow {
+	return model.SongRow{ID: name, Name: name, Artist: "手", Duration: "200", Ext: "mp3", SizeText: "2.00 MB", Bytes: 2 * 1024 * 1024, Src: "kuwo"}
+}
+
+func TestSearchEntryStreamOrderAndTimeout(t *testing.T) {
+	old := searchSourceFn
+	defer func() { searchSourceFn = old }()
+	searchSourceFn = func(ctx context.Context, src, keyword string, limit int, onEvent EventFunc) []model.SongRow {
+		switch src {
+		case "a":
+			select {
+			case <-time.After(30 * time.Millisecond):
+			case <-ctx.Done():
+				return nil
+			}
+			return []model.SongRow{streamRow("A")}
+		case "b":
+			select {
+			case <-time.After(5 * time.Millisecond):
+			case <-ctx.Done():
+				return nil
+			}
+			return []model.SongRow{streamRow("B")}
+		case "slow":
+			<-ctx.Done()
+			return nil
+		}
+		return nil
+	}
+
+	type got struct {
+		hits     int
+		hidden   int
+		rows     []model.SongRow
+		timedOut bool
+	}
+	var mu sync.Mutex
+	order := []string{}
+	results := map[string]got{}
+	rows := SearchEntryStream(context.Background(), []string{"a", "b", "slow"}, "k", 10, 200*time.Millisecond, 4, nil,
+		func(idx int, src string, part []model.SongRow, hits, hidden int, timedOut bool, dur time.Duration) {
+			mu.Lock()
+			order = append(order, src)
+			results[src] = got{hits: hits, hidden: hidden, rows: part, timedOut: timedOut}
+			mu.Unlock()
+		})
+	if len(rows) != 2 || rows[0].ID != "A" || rows[1].ID != "B" {
+		t.Fatalf("ordered rows = %+v", rows)
+	}
+	if len(order) != 3 || order[0] != "b" || order[2] != "slow" {
+		t.Fatalf("completion order = %v, want b first and slow last", order)
+	}
+	if results["a"].hits != 1 || len(results["a"].rows) != 1 || results["a"].timedOut {
+		t.Fatalf("a result = %+v", results["a"])
+	}
+	if results["b"].hits != 1 || len(results["b"].rows) != 1 || results["b"].timedOut {
+		t.Fatalf("b result = %+v", results["b"])
+	}
+	if results["slow"].hits != 0 || !results["slow"].timedOut {
+		t.Fatalf("slow result = %+v", results["slow"])
 	}
 }
 
@@ -555,6 +631,45 @@ func TestDownloadEntryStreamKeepsPrefixedPath(t *testing.T) {
 	base := strings.TrimPrefix(filepath.Base(donePath), "@")
 	if _, err := os.Stat(filepath.Join(dir, base)); !os.IsNotExist(err) {
 		t.Fatalf("stream mode should not finalize in download layer, found %q", base)
+	}
+}
+
+func TestDownloadEntryRetriesWithFreshURL(t *testing.T) {
+	body := patternBody(4096)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "expired", http.StatusForbidden)
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer good.Close()
+
+	old := resolveDirectURL
+	resolveDirectURL = func(context.Context, string, string) string { return good.URL + "/fresh.mp3" }
+	defer func() { resolveDirectURL = old }()
+
+	dir := t.TempDir()
+	job := model.SongRow{
+		ID: "s1", Name: "歌", Artist: "手", Duration: "60", Ext: "mp3", Src: "yinyueku",
+		URL: bad.URL + "/stale.mp3",
+	}
+	var done Event
+	DownloadEntryShard(context.Background(), []model.SongRow{job}, dir, nil, 0, 1, nil, func(e Event) {
+		if e.Kind == "done" {
+			done = e
+		}
+	})
+	if done.Path == "" {
+		t.Fatalf("expected done event after fresh URL retry, got %+v", done)
+	}
+	data, err := os.ReadFile(done.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, body) {
+		t.Fatalf("downloaded bytes mismatch after fresh URL retry")
 	}
 }
 

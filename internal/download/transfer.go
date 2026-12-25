@@ -26,6 +26,8 @@ var dlClient = func() *http.Client {
 	}
 }()
 
+var resolveDirectURL = DirectURL
+
 type idleTimeoutBody struct {
 	rc     io.ReadCloser
 	timer  *time.Timer
@@ -352,7 +354,7 @@ func DownloadEntryShard(ctx context.Context, jobs []model.SongRow, outDir string
 		emit(onEvent, Event{Kind: "resolve", Job: i})
 		link := job.URL
 		if link == "" {
-			link = DirectURL(ctx, jobSrc(job), job.ID)
+			link = resolveDirectURL(ctx, jobSrc(job), job.ID)
 		}
 		if link == "" {
 			fail++
@@ -372,6 +374,17 @@ func DownloadEntryShard(ctx context.Context, jobs []model.SongRow, outDir string
 			}
 			emit(onEvent, Event{Kind: "start", Job: i, Total: job.Bytes, Path: outPath})
 			got := downloadOne(ctx, link, outPath, jobSrc(job), ctrl, i, onEvent)
+			if got <= 0 && got != -2 {
+				// The URL captured during search/resolution may have expired;
+				// resolve a fresh link and retry once from scratch.
+				clearDirectURLCache(jobSrc(job), job.ID)
+				if fresh := resolveDirectURL(ctx, jobSrc(job), job.ID); fresh != "" && fresh != link {
+					if outPath != finalPath {
+						_ = os.Remove(outPath)
+					}
+					got = downloadOne(ctx, fresh, outPath, jobSrc(job), ctrl, i, onEvent)
+				}
+			}
 			if got > 0 {
 				realPath := outPath
 				if outPath != finalPath && !HasFlag(flags, "stream") {

@@ -105,7 +105,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 
 	d := DefaultSettings()
-	if d.Volume != VolumeDef || d.Loop != LoopDef || d.Outdir != "" || d.Limit != 50 || !d.LocalRecursive {
+	if d.Volume != VolumeDef || d.Loop != LoopDef || d.Outdir != "" || d.Limit != 20 || !d.LocalRecursive {
 		t.Fatalf("defaults mismatch: %+v", d)
 	}
 }
@@ -141,14 +141,14 @@ func TestLimitDefaultMigration(t *testing.T) {
 	if err := os.MkdirAll(AppDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// v1 with the old default 20 -> upgraded to 50.
+	// v1 with the old default 20 stays at the current default 20.
 	if err := os.WriteFile(filepath.Join(AppDir(), "settings.json"),
 		[]byte(`{"version":1,"limit":20}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	oldCfg := LoadSettings()
-	if oldCfg.Limit != 50 {
-		t.Fatalf("v1 limit=20 should migrate to 50, got %d", oldCfg.Limit)
+	if oldCfg.Limit != 20 {
+		t.Fatalf("v1 limit=20 should stay 20, got %d", oldCfg.Limit)
 	}
 	if !oldCfg.LocalRecursive {
 		t.Fatalf("old config without localrecursive should default true")
@@ -161,15 +161,23 @@ func TestLimitDefaultMigration(t *testing.T) {
 	if got := LoadSettings().Limit; got != 35 {
 		t.Fatalf("v1 limit=35 should stay 35, got %d", got)
 	}
-	// v2 with an explicit 20 stays 20.
+	// v2 with the old default 50 migrates back to 20.
 	if err := os.WriteFile(filepath.Join(AppDir(), "settings.json"),
-		[]byte(`{"version":2,"limit":20}`), 0o644); err != nil {
+		[]byte(`{"version":2,"limit":50}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := LoadSettings().Limit; got != 20 {
-		t.Fatalf("v2 limit=20 should stay 20, got %d", got)
+		t.Fatalf("v2 limit=50 should migrate to 20, got %d", got)
 	}
-	// Saving bumps the file to v2.
+	// v2 with a non-default value stays untouched.
+	if err := os.WriteFile(filepath.Join(AppDir(), "settings.json"),
+		[]byte(`{"version":2,"limit":35}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings().Limit; got != 35 {
+		t.Fatalf("v2 limit=35 should stay 35, got %d", got)
+	}
+	// Saving bumps the file to v3.
 	probe := DefaultSettings()
 	probe.Limit = 20
 	if !SaveSettings(probe) {
@@ -183,11 +191,11 @@ func TestLimitDefaultMigration(t *testing.T) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := m["version"].(float64); int(v) != 2 {
-		t.Fatalf("saved version = %v, want 2", m["version"])
+	if v, _ := m["version"].(float64); int(v) != 3 {
+		t.Fatalf("saved version = %v, want 3", m["version"])
 	}
 	if got := LoadSettings().Limit; got != 20 {
-		t.Fatalf("saved v2 limit=20 should roundtrip, got %d", got)
+		t.Fatalf("saved v3 limit=20 should roundtrip, got %d", got)
 	}
 }
 

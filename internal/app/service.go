@@ -255,10 +255,16 @@ func (s *Service) StartSearch(query string, sources []string, limit int) {
 	if limit <= 0 {
 		limit = store.ClampLimit(s.settings.Limit)
 	}
+	enabled := map[string]bool{}
+	for _, src := range download.Sources() {
+		if src.Enabled {
+			enabled[src.ID] = true
+		}
+	}
 	clean := []string{}
 	seen := map[string]bool{}
 	for _, src := range sources {
-		if src == "" || seen[src] {
+		if src == "" || seen[src] || !enabled[src] {
 			continue
 		}
 		seen[src] = true
@@ -294,21 +300,39 @@ func (s *Service) StartSearch(query string, sources []string, limit int) {
 		start := time.Now()
 		var statsMu sync.Mutex
 		hits, hidden := 0, 0
-		rows := download.SearchEntry(ctx, clean, query, limit, func(ev download.Event) {
-			if !isCurrent() {
-				return
-			}
-			switch ev.Kind {
-			case "search":
+		rows := download.SearchEntryStream(ctx, clean, query, limit, download.SourceSearchTimeout, download.ProbeThreads,
+			func(ev download.Event) {
+				if !isCurrent() {
+					return
+				}
+				switch ev.Kind {
+				case "search":
+					s.emit("search:progress", SearchProgress{Kind: "search", Source: ev.Source, Count: ev.Count, Hidden: ev.Hidden})
+				case "serror":
+					s.emit("search:progress", SearchProgress{Kind: "serror", Source: ev.Source, Message: ev.Err})
+				}
+			},
+			func(index int, src string, srcRows []model.SongRow, srcHits, srcHidden int, timedOut bool, dur time.Duration) {
+				if !isCurrent() || ctx.Err() != nil {
+					return
+				}
 				statsMu.Lock()
-				hits += ev.Count
-				hidden += ev.Hidden
+				hits += srcHits
+				hidden += srcHidden
 				statsMu.Unlock()
-				s.emit("search:progress", SearchProgress{Kind: "search", Source: ev.Source, Count: ev.Count, Hidden: ev.Hidden})
-			case "serror":
-				s.emit("search:progress", SearchProgress{Kind: "serror", Source: ev.Source, Message: ev.Err})
-			}
-		})
+				if srcRows == nil {
+					srcRows = []model.SongRow{}
+				}
+				s.emit("search:source", SearchSourceResult{
+					Index:      index,
+					Source:     src,
+					Rows:       srcRows,
+					Hits:       srcHits,
+					Hidden:     srcHidden,
+					DurationMs: int(dur.Milliseconds()),
+					TimedOut:   timedOut,
+				})
+			})
 		s.searchMu.Lock()
 		if s.searchGen == gen {
 			s.searchBusy = false
@@ -711,9 +735,13 @@ func (s *Service) RemoveHistory(index int) bool {
 // RenameHistoryFiles renames downloaded files according to filename order.
 func (s *Service) RenameHistoryFiles(order string) [2]int {
 	order = store.ClampNameOrder(order)
-	return store.RenameHistoryFiles(func(label string) string {
+	res := store.RenameHistoryFiles(func(label string) string {
 		return model.LabelBase(label, order)
 	})
+	if res[0] > 0 {
+		s.syncLocals()
+	}
+	return res
 }
 
 // ==================== player ====================

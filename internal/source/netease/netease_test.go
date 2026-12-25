@@ -349,6 +349,37 @@ func TestParseBatchSizes(t *testing.T) {
 	}
 }
 
+func TestParseBatchEntries(t *testing.T) {
+	body := `{
+		"data": [
+			{"id": 1001, "url": "https://x/a.mp3", "size": 123},
+			{"id": 1002, "url": null, "size": 456},
+			{"id": 1003, "url": "https://x/b.flac", "size": 0},
+			{"id": 1004, "url": "None", "size": 789},
+			{"id": 0, "url": "https://x/c.mp3", "size": 10}
+		]
+	}`
+	e := parseBatchEntries(body)
+	if len(e) != 4 {
+		t.Fatalf("parseBatchEntries len = %d, want 4: %#v", len(e), e)
+	}
+	if e["1001"].URL != "https://x/a.mp3" || e["1001"].Size != 123 {
+		t.Errorf("1001 = %+v", e["1001"])
+	}
+	if e["1002"].URL != "" || e["1002"].Size != 456 {
+		t.Errorf("1002 = %+v", e["1002"])
+	}
+	if e["1003"].URL != "https://x/b.flac" || e["1003"].Size != 0 {
+		t.Errorf("1003 = %+v", e["1003"])
+	}
+	if e["1004"].URL != "" || e["1004"].Size != 789 {
+		t.Errorf("1004 = %+v", e["1004"])
+	}
+	if _, ok := e["0"]; ok {
+		t.Error("id 0 should be skipped")
+	}
+}
+
 func TestParseDirectURL(t *testing.T) {
 	body := `{
 		"code": 200,

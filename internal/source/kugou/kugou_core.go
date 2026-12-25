@@ -295,8 +295,14 @@ func MergeWeb(rows []model.SongRow, webmap map[string][]string) {
 		if err != nil || rs <= cur {
 			continue
 		}
+		ext := "flac"
+		if len(one) > 2 {
+			if br, err := strconv.Atoi(one[2]); err == nil && br > 0 && br <= 320 {
+				ext = "mp3"
+			}
+		}
 		row.ID = one[0]
-		row.Ext = "flac"
+		row.Ext = ext
 		row.SizeText = FmtSize(rs)
 		row.Bytes = rs
 		row.URL = ""

@@ -1,6 +1,7 @@
 package qq
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lichenxin/lemusic/internal/model"
 )
@@ -192,6 +194,147 @@ func TestParseSearch(t *testing.T) {
 	}
 }
 
+func TestBuildDesktopSearchBodyAndURL(t *testing.T) {
+	body := buildDesktopSearchBody("周杰伦 \"晴天\"\n", 10, "1234567890123456", 1700000000)
+	root := decodeMapT(t, body)
+	commObj, ok := root["comm"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing comm: %#v", root)
+	}
+	if string(commObj["g_tk"].(json.Number)) != "1700000000" ||
+		string(commObj["ct"].(json.Number)) != "23" ||
+		string(commObj["cv"].(json.Number)) != "0" ||
+		commObj["platform"] != "h5" || commObj["needNewCode"].(json.Number).String() != "1" ||
+		commObj["format"] != "json" || commObj["notice"].(json.Number).String() != "0" {
+		t.Errorf("comm mismatch: %#v", commObj)
+	}
+	req := root["req_0"].(map[string]any)
+	if req["module"] != modSearch || req["method"] != methDesktop {
+		t.Errorf("req_0 module/method mismatch: %#v", req)
+	}
+	param := req["param"].(map[string]any)
+	if param["remoteplace"] != "txt.mqq.all" || param["searchid"] != "1234567890123456" ||
+		param["query"] != "周杰伦 \"晴天\"\n" || param["search_type"].(json.Number).String() != "0" ||
+		param["page_num"].(json.Number).String() != "1" || param["num_per_page"].(json.Number).String() != "10" {
+		t.Errorf("param mismatch: %#v", param)
+	}
+	u := desktopSearchURL(1700000000123)
+	if !strings.HasPrefix(u, apiURL) || !strings.Contains(u, "_webcgikey=DoSearchForQQMusicDesktop") ||
+		!strings.Contains(u, "&_=1700000000123") {
+		t.Errorf("desktop url = %q", u)
+	}
+	h := desktopHeaders()
+	if h["Referer"] != "https://i.y.qq.com" || h["Origin"] != "https://i.y.qq.com" ||
+		h["Content-Type"] != "application/x-www-form-urlencoded" {
+		t.Errorf("desktop headers = %#v", h)
+	}
+}
+
+func TestParseDesktopSearch(t *testing.T) {
+	body := `{
+		"code": 0,
+		"req_0": {
+			"code": 0,
+			"data": {"body": {"song": {"list": [
+				{"mid": "mid1", "name": "付费", "interval": 200,
+				 "pay": {"pay_down": 1, "pay_play": 1},
+				 "file": {"size_flac": 50000000, "size_320mp3": 10000000},
+				 "singer": [{"name": "A"}, {"name": ""}, {"name": "B"}],
+				 "album": {"name": "专辑1"}},
+				{"mid": "mid2", "name": "免费", "interval": 180,
+				 "pay": {"pay_down": 0, "pay_play": 0},
+				 "file": {"size_128mp3": 3000000, "size_320mp3": 10000000, "size_flac": 50000000},
+				 "singer": [{"name": "周杰伦"}],
+				 "album": {"name": "专辑2"}},
+				{"mid": "", "name": "no mid"},
+				"junk"
+			]}}}
+		}
+	}`
+	rows, ok := parseDesktopSearch(body)
+	if !ok || len(rows) != 2 {
+		t.Fatalf("parseDesktopSearch = (%d rows, ok=%v), want (2, true): %#v", len(rows), ok, rows)
+	}
+	r0 := rows[0]
+	if r0.ID != "mid1#F000" || r0.Ext != "flac" || r0.Bytes != 50000000 || r0.SizeText != model.FmtSize(50000000) ||
+		r0.Name != "付费" || r0.Artist != "A/B" || r0.Album != "专辑1" || r0.Duration != "200" || r0.Src != "qq" {
+		t.Errorf("paid row mismatch: %#v", r0)
+	}
+	r1 := rows[1]
+	if r1.ID != "mid2#F000" || r1.Ext != "flac" || r1.Bytes != 50000000 ||
+		r1.SizeText != model.FmtSize(50000000) || r1.Artist != "周杰伦" || r1.Album != "专辑2" || r1.Duration != "180" {
+		t.Errorf("free row mismatch: %#v", r1)
+	}
+
+	rows, ok = parseDesktopSearch(`{"code":0,"req_0":{"code":0,"data":{"body":{"song":{"list":[]}}}}}`)
+	if !ok || len(rows) != 0 {
+		t.Fatalf("empty list = (%d rows, ok=%v), want (0, true)", len(rows), ok)
+	}
+	for _, bad := range []string{
+		"bad json",
+		`{"code":-1,"req_0":{"code":0,"data":{"body":{"song":{"list":[]}}}}}`,
+		`{"code":0,"req_0":{"code":-1,"data":{"body":{"song":{"list":[]}}}}}`,
+		`{"code":0,"req_0":{}}`,
+		`{"code":0,"req_0":{"code":0,"data":{"body":{"song":{}}}}}`,
+		`{"code":0,"req_0":{"code":0,"data":{"body":{"song":{"list":{}}}}}}`,
+	} {
+		if got, ok := parseDesktopSearch(bad); ok || len(got) != 0 {
+			t.Errorf("parseDesktopSearch(%q) = (%d rows, ok=%v), want (0, false)", bad, len(got), ok)
+		}
+	}
+}
+
+func TestSearchLiveQQDesktop(t *testing.T) {
+	if os.Getenv("LEMUSIC_LIVE_QQ") == "" {
+		t.Skip("set LEMUSIC_LIVE_QQ=1 to run live QQ desktop search test")
+	}
+	rows, err := Search(context.Background(), "十年", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("Search returned no rows")
+	}
+}
+
+func TestParseSearchStatus(t *testing.T) {
+	rows, ok := parseSearch(`{"music.search.SearchCgiService.DoSearchForQQMusicMobile":{"code":0,"data":{"body":{"item_song":[]}}}}`)
+	if !ok || len(rows) != 0 {
+		t.Fatalf("valid empty response = (%d rows, ok=%v), want (0, true)", len(rows), ok)
+	}
+	rows, ok = parseSearch(`{"music.search.SearchCgiService.DoSearchForQQMusicMobile":{"code":0,"data":{"body":{"item_song":null}}}}`)
+	if !ok || len(rows) != 0 {
+		t.Fatalf("null item_song = (%d rows, ok=%v), want (0, true)", len(rows), ok)
+	}
+	rows, ok = parseSearch(`{"music.search.SearchCgiService.DoSearchForQQMusicMobile":{"code":-1,"data":{"body":{"item_song":[]}}}}`)
+	if ok || len(rows) != 0 {
+		t.Fatalf("module code -1 = (%d rows, ok=%v), want (0, false)", len(rows), ok)
+	}
+	rows, ok = parseSearch(`{"code":-1,"music.search.SearchCgiService.DoSearchForQQMusicMobile":{"code":0,"data":{"body":{"item_song":[]}}}}`)
+	if ok || len(rows) != 0 {
+		t.Fatalf("root code -1 = (%d rows, ok=%v), want (0, false)", len(rows), ok)
+	}
+	rows, ok = parseSearch(`bad json`)
+	if ok || len(rows) != 0 {
+		t.Fatalf("bad json = (%d rows, ok=%v), want (0, false)", len(rows), ok)
+	}
+}
+
+func TestPrefixForExt(t *testing.T) {
+	cases := map[string]string{
+		"flac": "F000",
+		"ape":  "A000",
+		"ogg":  "O600",
+		"mp3":  "M800",
+		"":     "M800",
+	}
+	for ext, want := range cases {
+		if got := prefixForExt(ext); got != want {
+			t.Errorf("prefixForExt(%q) = %q, want %q", ext, got, want)
+		}
+	}
+}
+
 func TestExtFromPrefixAndDirectFallback(t *testing.T) {
 	cases := map[string]string{
 		"F000": "flac",
@@ -229,6 +372,62 @@ func TestExtFromPrefixAndDirectFallback(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func resetQQAuthForTest() {
+	cachedQ36Mu.Lock()
+	cachedQ36Val = ""
+	cachedQ36At = time.Time{}
+	cachedQ36Valid = false
+	cachedQ36Mu.Unlock()
+	markQQAuthOK()
+}
+
+func TestQ36AuthFailureCoolsDownAndFailsFast(t *testing.T) {
+	resetQQAuthForTest()
+	defer resetQQAuthForTest()
+	oldReg := registerQQ
+	defer func() { registerQQ = oldReg }()
+	calls := 0
+	registerQQ = func(ctx context.Context) (string, bool) {
+		calls++
+		return "", true
+	}
+	q, fallback := q36ForSearch(context.Background())
+	if !fallback || q != FallbackQ36 {
+		t.Fatalf("q36ForSearch = (%q, %v), want fallback", q, fallback)
+	}
+	q2, fallback2 := q36ForSearch(context.Background())
+	if !fallback2 || q2 != FallbackQ36 || calls != 1 {
+		t.Fatalf("second q36ForSearch = (%q, %v), calls=%d", q2, fallback2, calls)
+	}
+	if _, err := DirectURL(context.Background(), "mid#F000"); err == nil || !strings.Contains(err.Error(), "qimei unavailable") {
+		t.Fatalf("DirectURL with unavailable qimei err = %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("DirectURL should not retry registration during cooldown, calls=%d", calls)
+	}
+}
+
+func TestParseVkeyWantedFilenameAndInvalidQ(t *testing.T) {
+	body := `{"music.vkey.GetVkey.UrlGetVkey":{"code":0,"data":{
+		"sip":["https://sip/"],
+		"midurlinfo":[
+			{"songmid":"mid1","filename":"F000mid1.flac","purl":"","result":104003},
+			{"songmid":"mid1","filename":"M800mid1.mp3","purl":"M800mid1.mp3?v=1","result":0}
+		]}}}`
+	link, authFail, _ := parseVkeyResponse(body, []string{"F000mid1.flac", "M800mid1.mp3"})
+	if link != "https://sip/M800mid1.mp3?v=1" || authFail {
+		t.Fatalf("parseVkeyResponse = (%q, authFail=%v)", link, authFail)
+	}
+	bad := `{"music.vkey.GetVkey.UrlGetVkey":{"code":0,"data":{
+		"sip":["https://sip/"],
+		"midurlinfo":[{"songmid":"mid1","filename":"F000mid1.flac","purl":"","result":104009}]
+	}}}`
+	link, authFail, _ = parseVkeyResponse(bad, []string{"F000mid1.flac"})
+	if link != "" || !authFail {
+		t.Fatalf("invalidq parse = (%q, authFail=%v)", link, authFail)
 	}
 }
 

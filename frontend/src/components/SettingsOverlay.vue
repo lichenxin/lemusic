@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
 import { SlidersHorizontal, X, FolderOpen, RotateCcw, Github } from 'lucide-vue-next'
-import { state, pickDir, persistSettings, setStatus, openURL, refreshLocalDir } from '../state'
+import { state, pickDir, persistSettings, setStatus, openURL, refreshLocalDir, refreshHistory, refreshLocalFiles } from '../state'
 import { Service } from '../../bindings/github.com/lichenxin/lemusic/internal/app'
 import type { Settings } from '../../bindings/github.com/lichenxin/lemusic/internal/store'
 
@@ -9,7 +9,7 @@ const form = reactive<Settings>({
   ...(state.settings ?? {
     workers: 4,
     lyric: true,
-    limit: 50,
+    limit: 20,
     sources: [],
     sourcesSet: false,
     volume: 80,
@@ -54,6 +54,9 @@ async function renameNow() {
   const res = await Service.RenameHistoryFiles(form.nameorder)
   const ok = res?.[0] ?? 0
   const skip = res?.[1] ?? 0
+  if (ok > 0) {
+    await Promise.all([refreshHistory(), refreshLocalFiles()])
+  }
   setStatus(`批量改名：成功 ${ok} 首，跳过 ${skip} 首（同名文件已存在 / 文件不在）`)
 }
 </script>
@@ -109,7 +112,7 @@ async function renameNow() {
           </div>
         </label>
         <label class="row">
-          <span class="row-label">本地播放目录</span>
+          <span class="row-label">本地目录扫描方式</span>
           <select v-model="form.localrecursive">
             <option :value="true">递归子目录（含所有子目录）</option>
             <option :value="false">仅当前目录</option>

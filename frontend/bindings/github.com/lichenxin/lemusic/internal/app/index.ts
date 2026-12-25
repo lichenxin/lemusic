@@ -17,5 +17,6 @@ export type {
     PlayerState,
     SearchDone,
     SearchProgress,
+    SearchSourceResult,
     StatusEvent
 } from "./models.js";

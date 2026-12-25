@@ -1048,11 +1048,13 @@ func (p *Player) FinishStream(path string) {
 		return
 	}
 	if p.Playing && p.StreamPath != "" {
-		if p.StreamOpened && p.StreamOpenPath == p.StreamPath && p.StreamBuiltBytes >= int(fileSize(p.StreamPath)) {
-			if p.Sound != nil {
-				p.applySoundDuration(p.Sound.Duration())
+		if p.StreamOpened && p.StreamOpenPath == p.StreamPath {
+			if sz := fileSize(p.StreamPath); sz > 0 && p.StreamBuiltBytes >= int(sz) {
+				if p.Sound != nil {
+					p.applySoundDuration(p.Sound.Duration())
+				}
+				return
 			}
-			return
 		}
 		p.ResumeAt(p.Position())
 	}

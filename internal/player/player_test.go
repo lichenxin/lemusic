@@ -694,6 +694,7 @@ func TestStreamSwitchedThenFinishSingleRebuild(t *testing.T) {
 	check(t, p.PlayIndex(0), "streaming play")
 	p.BeginStream(part)
 	p.FeedBuffer(1000, 1000)
+	writeFile(t, final, "x")
 	b.last().pos = 42
 	pos := p.StreamPauseForRename()
 	p.StreamSwitched(final, pos)

@@ -160,8 +160,9 @@ function isLocalPlaying(idx: number, file: { path: string }): boolean {
 
 function isSearchPlaying(idx: number, row: SongRow): boolean {
   if (state.player.queueLocalOnly) return false
-  if (state.player.index !== idx) return false
-  return (state.player.queue?.[idx] ?? '') === `${row.name} - ${row.artist}`
+  const label = `${row.name} - ${row.artist}`
+  if (state.player.name) return state.player.name === label
+  return state.player.index === idx && (state.player.queue?.[idx] ?? '') === label
 }
 
 const menu = ref<{ x: number; y: number; idx: number } | null>(null)
@@ -302,7 +303,7 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
         <tbody>
           <tr
             v-for="{ row, idx } in filtered"
-            :key="idx"
+            :key="state.rowKeys[idx] ?? idx"
             :class="{ 'row-checked': isChecked(idx), 'row-playing': isSearchPlaying(idx, row) }"
             @dblclick="onRowDoubleClick(idx)"
             @contextmenu.prevent="onContextMenu($event, idx)"
@@ -468,7 +469,7 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
         {{ filteredLocal.length }} / {{ state.localTracks.length }} 首
       </span>
       <span v-else-if="state.rows.length" class="faint">
-        共 {{ state.rows.length }} 首{{ state.hidden ? `（已隐藏 ${state.hidden} 首无直链）` : '' }}
+        共 {{ state.rows.length }} 首
       </span>
     </div>
   </section>

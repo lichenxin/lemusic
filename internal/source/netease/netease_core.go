@@ -11,6 +11,7 @@ import (
 	"github.com/lichenxin/lemusic/internal/model"
 	"github.com/lichenxin/lemusic/internal/source/httpx"
 	"github.com/lichenxin/lemusic/internal/source/thirdparty"
+	"github.com/lichenxin/lemusic/internal/urlutil"
 )
 
 const (
@@ -188,8 +189,13 @@ func parseSearchResponse(body string) []model.SongRow {
 	return rows
 }
 
-func parseBatchSizes(body string) map[string]int {
-	out := map[string]int{}
+type batchEntry struct {
+	URL  string
+	Size int
+}
+
+func parseBatchEntries(body string) map[string]batchEntry {
+	out := map[string]batchEntry{}
 	root := decodeJSONMap(body)
 	if root == nil {
 		return out
@@ -204,9 +210,27 @@ func parseBatchSizes(body string) map[string]int {
 			continue
 		}
 		sid := strconv.Itoa(jsonInt(d, "id", 0))
+		if sid == "0" {
+			continue
+		}
+		link := jsonStr(d, "url", "")
+		if link != "" && !strings.HasPrefix(link, "http") {
+			link = ""
+		}
 		sz := jsonInt(d, "size", 0)
-		if sid != "0" && sz > 0 {
-			out[sid] = sz
+		if link == "" && sz <= 0 {
+			continue
+		}
+		out[sid] = batchEntry{URL: link, Size: sz}
+	}
+	return out
+}
+
+func parseBatchSizes(body string) map[string]int {
+	out := map[string]int{}
+	for id, e := range parseBatchEntries(body) {
+		if e.Size > 0 {
+			out[id] = e.Size
 		}
 	}
 	return out
@@ -234,14 +258,14 @@ func parseDirectURL(body, songID string) string {
 	return ""
 }
 
-func batchSizes(ctx context.Context, ids []string) map[string]int {
-	out := map[string]int{}
+func batchEntries(ctx context.Context, ids []string) map[string]batchEntry {
+	out := map[string]batchEntry{}
 	payload := urlPayload(ids)
 	body, status, err := httpx.DoText(ctx, nil, http.MethodPost, baseURL+urlPath, requestHeaders(), WeapiBody(payload))
 	if err != nil || !httpx.OK(status) {
 		return out
 	}
-	return parseBatchSizes(body)
+	return parseBatchEntries(body)
 }
 
 // Search calls the netease search API, fills sizes/formats from a single batch
@@ -263,12 +287,21 @@ func Search(ctx context.Context, keyword string, limit int) ([]model.SongRow, er
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	sizes := batchSizes(ctx, ids)
+	entries := batchEntries(ctx, ids)
 	for i := range rows {
-		if sz := sizes[rows[i].ID]; sz > 0 {
-			rows[i].Ext = "mp3"
-			rows[i].SizeText = FmtSize(sz)
-			rows[i].Bytes = sz
+		e, ok := entries[rows[i].ID]
+		if !ok || e.URL == "" {
+			continue
+		}
+		ext := urlutil.ExtFromURL(e.URL)
+		if ext == "" {
+			ext = "mp3"
+		}
+		rows[i].URL = e.URL
+		rows[i].Ext = ext
+		if e.Size > 0 {
+			rows[i].SizeText = FmtSize(e.Size)
+			rows[i].Bytes = e.Size
 		}
 	}
 	return rows, nil

@@ -157,6 +157,20 @@ export interface SearchProgress {
 }
 
 /**
+ * SearchSourceResult is emitted as soon as one search source finishes or
+ * reaches its time budget.
+ */
+export interface SearchSourceResult {
+    "index": number;
+    "source": string;
+    "rows": model$0.SongRow[] | null;
+    "hits": number;
+    "hidden": number;
+    "durationMs": number;
+    "timedOut"?: boolean;
+}
+
+/**
  * StatusEvent is a transient status line message.
  */
 export interface StatusEvent {
