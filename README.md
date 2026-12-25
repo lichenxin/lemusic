@@ -15,20 +15,70 @@
 
 ## 构建与运行
 
-需要 Go 1.26+、Node.js 与 Xcode Command Line Tools（macOS）：
+通用前置：Go 1.26+、Node.js，以及安装 Wails v3 CLI：
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
+```
 
-# 开发模式
+开发模式：
+
+```bash
 wails3 task dev
+```
 
+### macOS
+
+需要 Xcode Command Line Tools：
+
+```bash
 # 构建 macOS 应用（universal：x86_64 + arm64）与 dmg
 wails3 task darwin:package:universal
 wails3 task darwin:create:dmg
 ```
 
 产物在 `bin/`：`bin/LeMusic.app`（universal）与 `bin/LeMusic.dmg`（ad-hoc 签名）。
+
+### Linux（Ubuntu 24.04 / Debian 13，amd64）
+
+安装系统依赖：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config \
+  libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
+  libasound2-dev libx11-dev libfuse2t64 desktop-file-utils
+```
+
+编译与打包：
+
+```bash
+wails3 task linux:build ARCH=amd64
+wails3 task linux:create:appimage ARCH=amd64
+wails3 task linux:create:deb ARCH=amd64
+wails3 task linux:create:rpm ARCH=amd64
+```
+
+产物在 `bin/`：`LeMusic`、`LeMusic-*.AppImage`、`LeMusic-*.deb`、`LeMusic-*.rpm`。
+
+### Windows（Windows 10/11，amd64）
+
+需要 [NSIS](https://nsis.sourceforge.io/)（制作安装包需要 `makensis`，例如 `choco install nsis -y`）。
+
+PowerShell 中执行：
+
+```powershell
+wails3 task windows:build ARCH=amd64
+wails3 task windows:package ARCH=amd64
+```
+
+产物在 `bin/`：`LeMusic.exe`（便携版）、`LeMusic-amd64-installer.exe`（NSIS 安装包）。
+
+> Windows 版使用纯 Go 的 oto 音频后端（`CGO_ENABLED=0`），可在 macOS/Linux 上交叉编译出 `LeMusic.exe`；NSIS 安装包需要 `makensis` 或使用 GitHub Actions 构建。
+
+### GitHub Actions 自动发布
+
+推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS / Ubuntu / Windows 原生 runner 上构建三端产物并自动创建 GitHub Release（也支持 `workflow_dispatch` 手动触发）。
 
 ## 测试
 
