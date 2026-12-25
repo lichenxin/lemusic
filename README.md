@@ -85,7 +85,11 @@ wails3 task windows:package ARCH=amd64
 
 ### GitHub Actions 自动发布
 
-推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS / Ubuntu / Windows 原生 runner 上构建三端产物并自动创建 GitHub Release（也支持 `workflow_dispatch` 手动触发）。Release 下载文件名为 `乐音乐-<版本>-...`，macOS 包内应用为 `乐音乐.app`；本地 `wails3 task` 构建产物仍使用 `bin/LeMusic*` 命名。
+推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS / Ubuntu / Windows 原生 runner 上构建三端产物并自动创建 GitHub Release（也支持 `workflow_dispatch` 手动触发）。
+
+- macOS 包内应用为 `乐音乐.app`（Release 资源标签显示为中文 `乐音乐-<版本>-...`）
+- 由于 GitHub Release 会剥离资产文件名中的非 ASCII 字符，实际下载到本地的文件名仍为 `LeMusic-<版本>-...`（dmg / zip / exe / AppImage / deb / rpm）
+- 本地 `wails3 task` 构建产物使用 `bin/LeMusic*` 命名
 
 ## 测试
 
